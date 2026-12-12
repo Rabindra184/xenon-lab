@@ -1,5 +1,12 @@
 import { expect } from 'chai';
-import { entryIndexAt, isVerdictEntry, partAt, testEntryLabels } from '../../web/src/timelineModel';
+import {
+  entryIndexAt,
+  isVerdictEntry,
+  onTimeline,
+  partAt,
+  testEntryLabels,
+  testLogLines,
+} from '../../web/src/timelineModel';
 import type { TimelineEntry } from '../../web/src/types';
 
 const T0 = Date.parse('2026-12-07T10:00:00.000Z');
@@ -106,5 +113,40 @@ describe('Session timeline test entries and moments (timelineModel.ts)', () => {
     expect(partAt(parts, '2026-12-01T10:06:00.000Z')).to.deep.equal({ index: 1, offset: 60 });
     expect(partAt(parts, '2026-12-01T09:59:00.000Z')).to.deep.equal({ index: 0, offset: 0 });
     expect(partAt([], '2026-12-01T10:00:00.000Z')).to.equal(null);
+  });
+
+  const note = (seq: number, level: string | null, message: string | null = `line ${seq}`) => ({
+    ...entry(seq, 'note', 'debug', level),
+    message,
+  });
+
+  it("lists the test's own lines with their level and the test open when each was written", () => {
+    const entries = [
+      note(1, null),
+      entry(2, 'test', 'login', 'Auth'),
+      note(3, 'debug'),
+      entry(4, 'command', 'click'),
+      note(5, 'error'),
+      entry(6, 'test', 'passed'),
+      note(7, 'loud'),
+      note(8, 'info', null),
+    ];
+    expect(testLogLines(entries).map((l) => [l.entry.seq, l.level, l.testCase])).to.deep.equal([
+      [1, null, null],
+      [3, 'debug', 'login'],
+      [5, 'error', 'login'],
+      // A level the Hub never writes reads as none; a note with no text is no line.
+      [7, null, null],
+    ]);
+  });
+
+  it('keeps debug and info lines off the timeline, and everything else on it', () => {
+    expect(onTimeline(note(1, 'debug'))).to.equal(false);
+    expect(onTimeline(note(2, 'info'))).to.equal(false);
+    expect(onTimeline(note(3, 'warn'))).to.equal(true);
+    expect(onTimeline(note(4, 'error'))).to.equal(true);
+    expect(onTimeline(note(5, null))).to.equal(true);
+    expect(onTimeline(entry(6, 'command', 'click', 'info'))).to.equal(true);
+    expect(onTimeline({ ...entry(7, 'note', 'other', 'debug') })).to.equal(true);
   });
 });

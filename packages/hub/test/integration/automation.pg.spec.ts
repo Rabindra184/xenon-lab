@@ -763,6 +763,13 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       expect(await run('xenon: debug', ['Reached the payment screen'])).to.deep.equal({
         recorded: true,
       });
+      expect(
+        await run('xenon: debug', [{ message: 'Card form open\u0000', level: 'Warning' }]),
+      ).to.deep.equal({ recorded: true });
+      // An unknown level is refused, never guessed, and the test carries on.
+      expect(await run('xenon: debug', [{ message: 'x', level: 'fatal' }])).to.include({
+        recorded: false,
+      });
       // A command that saves nothing says why, and never fails the test.
       expect(await run('xenon: setSessionName', [])).to.include({ recorded: false });
       expect(await run('xenon: setSessionStatus', [{ status: 'maybe' }])).to.include({
@@ -792,8 +799,12 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       const listed = await new SessionHistory(db).list('org_default');
       expect(listed.sessions[0].tags).to.deep.equal(['smoke', 'payments']);
       const items = (await timeline.list('org_default', sessionId))!.items;
+      const notes = items.filter((c) => c.kind === 'note');
+      expect(notes.map((c) => [c.detail, c.message])).to.deep.equal([
+        [null, 'Reached the payment screen'],
+        ['warn', 'Card form open'],
+      ]);
       expect(items.map((c) => [c.kind, c.name, c.detail ?? c.message])).to.deep.include.members([
-        ['note', 'debug', 'Reached the payment screen'],
         ['status', 'failed', 'Payment was declined'],
       ]);
       expect(items.find((c) => c.kind === 'step')).to.include({ name: 'Paid', detail: 'receipt' });

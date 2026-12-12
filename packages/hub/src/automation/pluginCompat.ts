@@ -468,6 +468,26 @@ export function pluginVerdict(
   return { result: word === 'failed' ? 'failed' : 'success', reason: text(reason) };
 }
 
+/** The levels a test's own log line (`xenon: debug`) may carry, quietest first. */
+export const DEBUG_LEVELS = ['debug', 'info', 'warn', 'error'] as const;
+export type DebugLevel = (typeof DEBUG_LEVELS)[number];
+
+/**
+ * The level of a `xenon: debug` line: `{ message, level }`. None given is null (a line from
+ * before levels, or a test that names none); `warning` is `warn`; any other word is refused
+ * (`undefined`), never guessed.
+ */
+export function debugLevel(args: unknown[]): DebugLevel | null | undefined {
+  const first = args[0];
+  const raw = isObject(first) ? first.level : undefined;
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'string') return undefined;
+  const word = raw.trim().toLowerCase();
+  if (word === '') return null;
+  if (word === 'warning') return 'warn';
+  return (DEBUG_LEVELS as readonly string[]).includes(word) ? (word as DebugLevel) : undefined;
+}
+
 /** A command's one string, given bare or as `{ <field> }`. */
 export function pluginText(args: unknown[], field: string): string | null {
   const first = args[0];

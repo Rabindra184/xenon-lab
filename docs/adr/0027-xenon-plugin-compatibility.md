@@ -51,13 +51,13 @@ Each plugin capability has one of three outcomes:
 
 Execute commands, under `xenon:` or `xe:`, answered by the Hub and never forwarded:
 
-| Command            | Effect                                                                  |
-| ------------------ | ----------------------------------------------------------------------- |
-| `setSessionStatus` | the test's verdict, as `xenon: status`; `passed`, `success` or `failed` |
-| `setSessionName`   | the session's name (`Session.name`)                                     |
-| `addTag`           | a tag in `Session.tags` (a JSON list, at most 32 tags of 64 characters) |
-| `debug`            | a `note` entry on the timeline                                          |
-| `captureEvidence`  | a `step` entry with a screenshot, named by its reason                   |
+| Command            | Effect                                                                    |
+| ------------------ | ------------------------------------------------------------------------- |
+| `setSessionStatus` | the test's verdict, as `xenon: status`; `passed`, `success` or `failed`   |
+| `setSessionName`   | the session's name (`Session.name`)                                       |
+| `addTag`           | a tag in `Session.tags` (a JSON list, at most 32 tags of 64 characters)   |
+| `debug`            | a `note` entry on the timeline (Xenon's own optional `level` in `detail`) |
+| `captureEvidence`  | a `step` entry with a screenshot, named by its reason                     |
 
 As in the plugin they never fail a test: each answers `{ recorded: true }` or
 `{ recorded: false, message }`. `xenon: step` and `xenon: status` keep their stricter contract.

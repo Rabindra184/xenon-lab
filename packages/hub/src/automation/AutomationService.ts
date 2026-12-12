@@ -22,7 +22,7 @@ import type http from 'http';
 import { WebSocket, WebSocketServer } from 'ws';
 import { createLogger, nodeProtocol } from '@xenon-device-management/core';
 import { endVerdictFromArgs, ignoredCapabilities, testRefFromArgs } from '../testcases/identity';
-import { cut } from '../testcases/text';
+import { cut, messageText } from '../testcases/text';
 import {
   MAX_TEST_CASES_PER_BUILD,
   MAX_WINDOWS_PER_SESSION,
@@ -63,6 +63,8 @@ import {
   installsApp,
   emulatorOnlyScript,
   pluginText,
+  debugLevel,
+  DEBUG_LEVELS,
   pluginVerdict,
   translatePluginCapabilities,
   xenonScript,
@@ -2723,10 +2725,15 @@ export class AutomationService {
       return answer();
     }
     if (kind === 'debug') {
-      const message = clip(pluginText(args, 'message'), 1_000);
+      // The test's own log: one line, its level (if it names one) in `detail`. Stored text goes
+      // through the one cleaner, since a NUL would lose the whole batch of entries with it.
+      const raw = pluginText(args, 'message');
+      const message = raw ? messageText(raw, 1_000) : null;
       if (!message) return answer('debug takes a message');
+      const level = debugLevel(args);
+      if (level === undefined) return answer(`level must be one of ${DEBUG_LEVELS.join(', ')}`);
       if (!this.timeline) return answer('this Hub keeps no timeline');
-      entry({ kind: 'note', name: 'debug', message, durationMs: 0 });
+      entry({ kind: 'note', name: 'debug', detail: level, message, durationMs: 0 });
       return answer();
     }
     if (kind === 'captureEvidence') {
