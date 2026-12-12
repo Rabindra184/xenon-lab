@@ -1,5 +1,13 @@
 import { expect } from 'chai';
-import { harFailed, harMatches, harRows, mergeHarRows, visibleRows } from '../../web/src/har';
+import {
+  harFailed,
+  harMatches,
+  harNotDecrypted,
+  harRequestFailed,
+  harRows,
+  mergeHarRows,
+  visibleRows,
+} from '../../web/src/har';
 
 const entry = (over: Record<string, unknown> = {}) => ({
   startedDateTime: '2026-11-27T10:00:00.000Z',
@@ -60,6 +68,25 @@ describe('Network capture rows (har.ts)', () => {
     expect(harFailed(row!)).to.equal(true);
   });
 
+  it('counts a host the app would not let the Node decrypt apart from failed requests', () => {
+    const rows = harRows({
+      log: {
+        entries: [
+          entry({
+            request: { method: 'CONNECT', url: 'https://shop.example.test/' },
+            response: { status: 0, content: {} },
+            _failure: 'not_decrypted',
+          }),
+          entry({ response: { status: 0, content: {} }, _failure: 'upstream_refused' }),
+        ],
+      },
+    });
+    // Still marked on its row, so it is not mistaken for a clean exchange.
+    expect(rows.map(harFailed)).to.deep.equal([true, true]);
+    expect(rows.map(harNotDecrypted)).to.deep.equal([true, false]);
+    expect(rows.map(harRequestFailed)).to.deep.equal([false, true]);
+  });
+
   it('counts no response and 4xx/5xx as failed, and matches every word of a query', () => {
     const rows = harRows({
       log: {
@@ -71,6 +98,7 @@ describe('Network capture rows (har.ts)', () => {
       },
     });
     expect(rows.map(harFailed)).to.deep.equal([false, true, true]);
+    expect(rows.map(harRequestFailed)).to.deep.equal([false, true, true]);
     expect(harMatches(rows[1]!, 'login 404')).to.equal(true);
     expect(harMatches(rows[1]!, 'login 500')).to.equal(false);
     expect(harMatches(rows[0]!, '')).to.equal(true);

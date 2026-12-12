@@ -603,8 +603,9 @@ paths:
       summary: The tests a session served
       description: |
         In the order they began on it (a whole-session test first), so the session page can mark
-        where each began: each with its test case's id, test id, suite, variant, attempt and
-        verdict, and this session's role and window. Any member, like the session.
+        where each began: each with its test case's id, test id, suite, variant, attempt,
+        verdict and failure text, and this session's role and window. Any member, like the
+        session.
 
         Errors: `404` an unknown session, another organisation's, or one a team pool hides from
         the caller; `503` when test cases are not configured.
@@ -625,7 +626,18 @@ paths:
                     items:
                       type: object
                       required:
-                        [testCaseId, testCase, suite, variant, attempt, status, role, from, to]
+                        [
+                          testCaseId,
+                          testCase,
+                          suite,
+                          variant,
+                          attempt,
+                          status,
+                          message,
+                          role,
+                          from,
+                          to,
+                        ]
                       properties:
                         testCaseId: { type: string }
                         testCase: { type: string, description: The test id }
@@ -635,6 +647,10 @@ paths:
                         status:
                           allOf: [{ $ref: '#/components/schemas/TestVerdict' }]
                           description: The test case's verdict (all its sessions and any report)
+                        message:
+                          type: [string, 'null']
+                          maxLength: 4000
+                          description: The failure text its test or a report gave
                         role: { type: [string, 'null'] }
                         from:
                           type: [string, 'null']

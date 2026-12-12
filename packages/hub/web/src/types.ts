@@ -339,6 +339,21 @@ export interface TestPage {
   next: string | null;
 }
 
+/** A test a session served (`GET /v1/sessions/:id/test-cases`), in the order it began there. */
+export interface SessionTestCase {
+  testCaseId: string;
+  testCase: string;
+  suite: string | null;
+  variant: string;
+  attempt: number;
+  status: string;
+  /** The failure text its test or a report gave. */
+  message: string | null;
+  role: string | null;
+  from: string | null;
+  to: string | null;
+}
+
 /** A file stored for a session: a screenshot or a device log. */
 export interface SessionArtifact {
   id: string;

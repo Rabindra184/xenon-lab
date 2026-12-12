@@ -931,11 +931,18 @@ export function SessionEvidence({
   // A log viewer opens on its own, once; Hide then keeps it shut.
   const autoOpened = useRef(false);
   useEffect(() => {
-    if (autoOpened.current || !logs || logs.length === 0) return;
+    if (autoOpened.current || !logs) return;
+    // The test's own log first, in its author's words; else the device log, not Appium's or a
+    // crash report. The timeline and the logs load together, so the test log is known here.
+    if (testLog.length > 0) {
+      autoOpened.current = true;
+      setOpenLog(TEST_LOG);
+      return;
+    }
+    if (logs.length === 0) return;
     autoOpened.current = true;
-    // The device log opens, not Appium's or a crash report.
     setOpenLog((logs.find((l) => !isAppiumLog(l.name) && !isCrashReport(l.name)) ?? logs[0]).id);
-  }, [logs]);
+  }, [logs, testLog]);
 
   useEffect(() => {
     if (!scrollToLog.current || !openLog) return;

@@ -37,6 +37,7 @@ import type {
   Reservation,
   Session,
   TestPage,
+  SessionTestCase,
 } from './types';
 import {
   buildOfRun,
@@ -1163,6 +1164,11 @@ export const fetchBuildTests = (
   if (opts.limit) qs.set('limit', String(opts.limit));
   return apiFetch<TestPage>(`/v1/builds/test-cases?${qs.toString()}`);
 };
+
+export const fetchSessionTestCases = (sessionId: string): Promise<SessionTestCase[]> =>
+  apiFetch<{ testCases: SessionTestCase[] }>(
+    `/v1/sessions/${encodeURIComponent(sessionId)}/test-cases`,
+  ).then((r) => r.testCases);
 
 /**
  * Download the filtered sessions as a file. Fetched rather than navigated to, so a dashboard

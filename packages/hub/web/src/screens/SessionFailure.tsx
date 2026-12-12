@@ -4,8 +4,8 @@
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Btn, FieldError, IconAlert, IconCopy, IconDownload, Skeleton } from '../primitives';
-import { downloadBugReport, fetchSessionFailure } from '../api';
-import type { SessionFailure as Failure, TimelineEntry } from '../types';
+import { downloadBugReport, fetchSessionFailure, fetchSessionTestCases } from '../api';
+import type { SessionFailure as Failure, SessionTestCase, TimelineEntry } from '../types';
 import { CARD, sectionHead } from './SessionEvidence';
 
 interface Runbook {
@@ -121,16 +121,23 @@ export const commandLine = (e: TimelineEntry) =>
   [e.name, e.detail, `→ ${e.status ?? '—'}`, e.error].filter(Boolean).join(' ') +
   (e.message ? `: ${e.message}` : '');
 
+/** At most this many failed tests are named; the rest are counted. */
+const FAILED_TESTS_SHOWN = 3;
+
 /** Everything above as plain text, to paste into a ticket or a chat. */
 function failureText(
   sessionId: string,
   data: Failure,
   label: string | null,
-  firstFailed?: TimelineEntry,
+  firstFailed: TimelineEntry | undefined,
+  failedTests: SessionTestCase[],
 ): string {
   return [
     `Session ${sessionId} failed${label ? `: ${label}` : ''}`,
     data.reason && `Reason: ${data.reason}`,
+    ...failedTests.map(
+      (t) => `Failed test: ${t.testCase}${t.message ? `: ${t.message}` : ' (no reason given)'}`,
+    ),
     firstFailed && `First failed command: ${commandLine(firstFailed)}`,
     firstFailed && `Command id: ${firstFailed.id}`,
     data.analysis && `Likely cause (AI, check against the evidence): ${data.analysis}`,
@@ -164,6 +171,24 @@ export function SessionFailure({
   const [data, setData] = useState<Failure | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  // The tests that failed here, with the reason each gave at its end: what the test author
+  // wrote is often the clearest account of the failure. Kept on the test case, not the timeline.
+  const [failedTests, setFailedTests] = useState<SessionTestCase[]>([]);
+
+  useEffect(() => {
+    setFailedTests([]);
+    if (!failed) return;
+    let live = true;
+    fetchSessionTestCases(sessionId)
+      .then((all) => {
+        if (live) setFailedTests(all.filter((t) => t.status === 'failed'));
+      })
+      // Supplementary: a Hub without test cases (503) or an older one leaves the card as it was.
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [sessionId, failed]);
 
   useEffect(() => {
     if (!failed) return;
@@ -198,7 +223,7 @@ export function SessionFailure({
   const copy = () => {
     if (!data) return;
     void navigator.clipboard
-      ?.writeText(failureText(sessionId, data, runbook?.label ?? null, firstFailed))
+      ?.writeText(failureText(sessionId, data, runbook?.label ?? null, firstFailed, failedTests))
       .then(() => {
         setCopied(true);
         setTimeout(() => setCopied(false), 2_000);
@@ -238,11 +263,42 @@ export function SessionFailure({
                 size="sm"
                 icon={<IconCopy size={14} />}
                 onClick={copy}
-                title="Copy the category, reason, first failed command and likely cause as text"
+                title="Copy the category, reason, failed tests, first failed command and likely cause as text"
               >
                 {copied ? 'Copied' : 'Copy'}
               </Btn>
             </div>
+
+            {failedTests.length > 0 && (
+              <div>
+                {label(failedTests.length === 1 ? 'Failed test' : 'Failed tests')}
+                <ul className="m-0 mt-1.5 flex list-none flex-col gap-2 p-0">
+                  {failedTests.slice(0, FAILED_TESTS_SHOWN).map((t) => (
+                    <li key={t.testCaseId} className="min-w-0">
+                      <p className="mono m-0 text-[13px] leading-5 text-text-secondary [overflow-wrap:anywhere]">
+                        {t.testCase}
+                        {t.attempt > 1 && (
+                          <span className="text-text-muted"> · attempt {t.attempt}</span>
+                        )}
+                      </p>
+                      {/* Plain text: the test's own words. */}
+                      <p
+                        className={`m-0 text-sm leading-5 whitespace-pre-wrap [overflow-wrap:anywhere] ${
+                          t.message ? 'text-ink' : 'text-text-muted'
+                        }`}
+                      >
+                        {t.message ?? 'The test gave no reason.'}
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+                {failedTests.length > FAILED_TESTS_SHOWN && (
+                  <p className="m-0 mt-1.5 text-xs leading-4 text-text-muted">
+                    and {failedTests.length - FAILED_TESTS_SHOWN} more
+                  </p>
+                )}
+              </div>
+            )}
 
             {firstFailed && (
               <div>
