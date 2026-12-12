@@ -32,6 +32,8 @@ import type { SessionArtifact } from '../types';
 import {
   TIMING_PHASES,
   harFailed,
+  harNotDecrypted,
+  harRequestFailed,
   harMatches,
   harRow,
   harRows,
@@ -267,7 +269,7 @@ export function NetworkPanel({ sessionId, running }: { sessionId: string; runnin
   };
 
   const shown = useMemo(
-    () => (current ?? []).filter((r) => (!onlyFailed || harFailed(r)) && harMatches(r, q)),
+    () => (current ?? []).filter((r) => (!onlyFailed || harRequestFailed(r)) && harMatches(r, q)),
     [current, onlyFailed, q],
   );
   const drawn = useMemo(() => visibleRows(shown, MAX_ROWS, rows === null), [shown, rows]);
@@ -323,7 +325,8 @@ export function NetworkPanel({ sessionId, running }: { sessionId: string; runnin
       </section>
     );
   }
-  const failedCount = (current ?? []).filter(harFailed).length;
+  const failedCount = (current ?? []).filter(harRequestFailed).length;
+  const undecrypted = (current ?? []).filter(harNotDecrypted).length;
   // Response bodies only: request bodies and headers are not counted, and some rows say no size.
   const sized = (current ?? []).filter((r) => r.size !== null);
   const bodyBytes = sized.reduce((n, r) => n + (r.size ?? 0), 0);
@@ -380,6 +383,7 @@ export function NetworkPanel({ sessionId, running }: { sessionId: string; runnin
           ? [
               `${current.length} ${current.length === 1 ? 'request' : 'requests'}`,
               `${failedCount} failed`,
+              undecrypted > 0 && `${undecrypted} not decrypted`,
               sized.length > 0 && `${formatSize(bodyBytes)} of response bodies`,
             ]
               .filter(Boolean)
@@ -432,6 +436,16 @@ export function NetworkPanel({ sessionId, running }: { sessionId: string; runnin
           </p>
         )}
         {error && <FieldError>{error}</FieldError>}
+        {undecrypted > 0 && (
+          <p className="m-0 max-w-[80ch] text-[13px] leading-5 text-text-secondary">
+            {undecrypted === 1
+              ? '1 connection was not decrypted: the app did not trust the lab’s certificate, so the Node passed that host through unread from then on. To read its HTTPS'
+              : `${undecrypted} connections were not decrypted: the app did not trust the lab’s certificate, so the Node passed those hosts through unread from then on. To read their HTTPS`}
+            , install the CA certificate on the phone and let the app trust user certificates in its
+            network security config. A rooted emulator below Android 14 trusts it on its own, so
+            there an app that still refuses it pins its certificates.
+          </p>
+        )}
         {current === null && (
           <div className={`${CARD} flex flex-wrap items-center gap-2 px-4 py-3`}>
             <p className="m-0 mr-auto text-[13px] leading-5 text-text-secondary">

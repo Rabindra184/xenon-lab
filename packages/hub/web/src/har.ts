@@ -183,6 +183,16 @@ export function visibleRows(rows: HarRow[], max: number, live: boolean): HarRow[
 export const harFailed = (r: HarRow): boolean =>
   r.failure !== null || r.status >= 400 || (r.status === 0 && !r.passthrough);
 
+/**
+ * The app refused the Node's certificate for this host, so its HTTPS went by unread. A row's
+ * edge still marks it, but it is counted apart from failures: the app's own request was not
+ * what failed, and the remedy (trusting the lab's CA) is not the app's.
+ */
+export const harNotDecrypted = (r: HarRow): boolean => r.failure === 'not_decrypted';
+
+/** What the panel counts and filters as failed: a failed exchange, not an unread one. */
+export const harRequestFailed = (r: HarRow): boolean => harFailed(r) && !harNotDecrypted(r);
+
 /** Whether every word of `query` appears in the row's method, URL, status or type. */
 export function harMatches(r: HarRow, query: string): boolean {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);

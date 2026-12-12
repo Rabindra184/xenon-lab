@@ -901,6 +901,7 @@ type Link = { session: string; role?: string; from?: number; to?: number; status
         build: 'serial',
         testId: 'S#second',
         status: 'failed',
+        message: 'Buy now button missing',
         minute: 4,
         links: [{ session: 'runner', from: 4, to: 6, status: 'failed' }],
       });
@@ -925,7 +926,11 @@ type Link = { session: string; role?: string; from?: number; to?: number; status
         ['S#second', 'failed', at(4).toISOString(), at(6).toISOString()],
         ['S#third', 'running', at(7).toISOString(), null],
       ]);
-      expect(out![0]).to.include({ suite: 'S', variant: 'android', attempt: 1 });
+      expect(out![0]).to.include({ suite: 'S', variant: 'android', attempt: 1, message: null });
+      // The test's own failure text, as the build's Tests tab shows it to the same readers.
+      expect(out![1].message).to.equal('Buy now button missing');
+      // Each window's own verdict, apart from the test case's: none while it runs.
+      expect(out!.map((t) => t.windowStatus)).to.deep.equal(['passed', 'failed', null]);
       expect(out![0].testCaseId).to.be.a('string');
       expect(await reads.forSession(B, 'runner', null)).to.equal(null);
     });
