@@ -26,6 +26,13 @@ if [ -z "${XENON_HUB_URL:-}" ] || [ -z "${XENON_API_KEY:-}${XENON_API_KEY_FILE:-
   exit 2
 fi
 
+# The test command may read the key file too, from another directory (Gradle runs tests in the
+# project's): give it an absolute path.
+if [ -n "${XENON_API_KEY_FILE:-}" ] && [ "${XENON_API_KEY_FILE#/}" = "$XENON_API_KEY_FILE" ]; then
+  XENON_API_KEY_FILE="$PWD/$XENON_API_KEY_FILE"
+  export XENON_API_KEY_FILE
+fi
+
 # Patterns separated by spaces or new lines; a path with a space in it is not supported.
 set -f
 patterns=(${XENON_REPORTS:-})
@@ -86,9 +93,12 @@ if [ "${#patterns[@]}" -gt 0 ]; then
   fi
 fi
 
-# After the reports: they create the build. Outside a known CI there is nothing to send.
-xenon builds info --from-ci >/dev/null ||
-  echo "xenon-run: the build's source was not stored" >&2
+# After the reports: they create the build. Outside a CI the client reads (CI_MARKERS in
+# src/ciEnv.ts) there is nothing to send, so nothing is asked.
+if [ -n "${GITHUB_ACTIONS:-}${GITLAB_CI:-}${JENKINS_URL:-}${TF_BUILD:-}" ]; then
+  xenon builds info --from-ci >/dev/null ||
+    echo "xenon-run: the build's source was not stored" >&2
+fi
 
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   page=$(node -e 'process.stdout.write(encodeURIComponent(process.argv[1]))' "$XENON_BUILD")

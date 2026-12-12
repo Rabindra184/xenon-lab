@@ -405,7 +405,7 @@ none (MLT-001, XEN-130), but does not yet run a multi-device test on them (XEN-1
 | INT-001 | REST APIs                         | P0  | ✅     | `api-contracts.md`                                                                                 |
 | INT-002 | Webhooks                          | P0  | ✅     | v1: signed, retried, outbox (ADR-0028); dashboard page                                             |
 | INT-003 | CLI                               | P0  | 🟡     | `xenon` over the v1 API (`docs/cli.md`); test submission ⬜ (XEN-121)                              |
-| INT-004 | GitHub Actions                    | P1  | 🟡     | the `xenon-test` action (`docs/ci.md`), run against a Hub in `ci-step.yml`; real-device run ⬜     |
+| INT-004 | GitHub Actions                    | P1  | 🟡     | the `xenon-test` action (`docs/ci.md`), in `ci-step.yml`; on a runner against a real lab ⬜        |
 | INT-005 | Jenkins                           | P1  | ⬜     |                                                                                                    |
 | INT-006 | GitLab CI                         | P1  | ⬜     |                                                                                                    |
 | INT-007 | Azure DevOps                      | P1  | ⬜     |                                                                                                    |
@@ -417,7 +417,7 @@ none (MLT-001, XEN-130), but does not yet run a multi-device test on them (XEN-1
 | INT-013 | Java / Kotlin SDK                 | P1  | ⬜     |                                                                                                    |
 | INT-014 | Python SDK                        | P2  | ⬜     |                                                                                                    |
 | INT-015 | OpenAPI documentation             | P0  | 🟡     | `packages/cli/openapi/xenon-v1.yaml`, checked against the routes; not Hub-served                   |
-| INT-016 | Build-to-execution traceability   | P1  | 🟡     | Hub, REST, CLI, dashboard (ADR-0061); CI wrapper (xenon-acceptance hooks), real-device run ⬜      |
+| INT-016 | Build-to-execution traceability   | P1  | 🟡     | Hub, REST, CLI, dashboard (ADR-0061); `xenon-run.sh` on a real phone ✅; xenon-acceptance hooks ⬜ |
 | INT-017 | Private-network testing tunnel    | P1  | 🟡     | Android, under Appium (ADR-0025); iOS ⬜                                                           |
 | INT-018 | MCP server for AI agents          | P1  | 🟡     | `/xenon/mcp`, keys, OAuth (ADR-0030, ADR-0045), recording (ADR-0048), `xenon_list_apps`; upload ⬜ |
 | INT-019 | Xenon plugin suites run unchanged | P1  | 🟡     | capabilities, commands (ADR-0027), `xenon://<id>` apps (ADR-0060); refused ones under Prior art    |

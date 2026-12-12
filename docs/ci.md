@@ -30,6 +30,13 @@ The runner must reach the Hub. A Hub on a private network needs a self-hosted ru
 | `variant` | The variant the reports belong to; needed when one build runs on several         |
 | `build`   | The build's name; by default `<repository>-<run id>-<attempt>`, one for a matrix |
 
+Report your tests one way. A suite that reports them while it runs (`xenon:testCase`, or
+`xenon: startTest` / `endTest`, as the Kotest example does) needs no `reports`. A report only joins
+those results when it names each test exactly as the suite did (`<classname>#<name>` from JUnit
+XML, ADR-0061); otherwise every test is shown twice, once from the run with its phone and once
+from the report without one. Gradle's XML for Kotest names a test by its last block only, so it
+never matches.
+
 The output `build` is the build's name. The job summary shows the result, a link to the build's
 page and its failing tests (the first 100).
 
@@ -54,6 +61,9 @@ XENON_HUB_URL=https://hub.example.com XENON_REPORTS='build/test-results/test/*.x
 ```
 
 The key comes from `XENON_API_KEY` or a `XENON_API_KEY_FILE`, as for the client (`docs/cli.md`).
+With a key file the test command gets the file's path, made absolute, and the key only if you also
+set `XENON_API_KEY`: your tests read the file (the Kotest example does). Outside a CI the script recognises (GitHub,
+GitLab, Jenkins, Azure DevOps), it sends no build information and says nothing about it.
 `XENON_APP_FILE`, `XENON_REPORTS`, `XENON_VARIANT` and `XENON_BUILD` are the inputs above. Without
 `XENON_BUILD` the name comes from the GitLab pipeline or the Jenkins build tag. The script needs
 `bash` and Node.js; it does not run in a Windows shell without bash.
