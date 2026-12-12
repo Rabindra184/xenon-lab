@@ -564,6 +564,8 @@ function useCurrentRun(open: RunSession | null): RunSession | null {
     if (!runningId) return;
     let live = true;
     const timer = setInterval(() => {
+      // Nobody sees a hidden tab: the next tick after it shows again catches up.
+      if (document.hidden) return;
       fetchRunPage({ q: runningId, origin: 'all' }, null, 20)
         .then((page) => {
           const row = page.sessions.find((s) => s.id === runningId);
