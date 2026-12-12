@@ -115,9 +115,14 @@ Nothing is set below the caption's 12px, and sizes stay on the scale (no 11px or
 - Table rows: 32px by default ("Med" in Tweaks); 28px ("Dense") and 40px ("Roomy") on request.
 - Sidebar 216px (56px as icons). Content up to 1280px wide.
 - Empty lists that are good news ("Nothing needs attention") take one line, not a block.
-- A page's list leads. Figures about the list are one line above it without a panel (`heading`
-  size, a caption over each), and a chart of them opens on demand, remembered in the browser
-  (Builds, and the performance trend on Sessions and on a build's page). A page about one thing
+- A page's list leads. Its counts are its filters: one row of count tabs at the top of the
+  list's panel (`CountTabs`, a `heading`-size number over its word, a status dot where the word is
+  a state), never a row of figures above it and tabs that repeat them. The row ends with the one
+  figure the counts do not hold (a pass rate, with its change and the median in a caption) and the
+  button that opens the chart of them, remembered in the browser (Sessions and Builds; the
+  performance trend on Sessions and on a build's page opens the same way). Filters that only
+  apply to one count appear under the toolbar when that count is chosen (Sessions' failure
+  reasons under Failed). Updated 2026-12-12. A page about one thing
   (a build) starts with a few labelled lines, not a row of boxes; where two lists describe it
   (tests, sessions) they are tabs of one panel, and its filters sit in that panel's toolbar.
 - Radius: 6px controls and inputs, 12px cards and panels, full circle for avatars and status dots.
@@ -145,6 +150,11 @@ inside the dashboard.
 - **Inputs.** Raised surface, 1px `--line-control` border, 6px radius, visible label above, helper
   or error below in caption size. Errors use `--state-error-text` text and an icon, and keep the entered value.
 - **Status.** Dot (8px circle in the state color) followed by the state word. Never color alone.
+- **Result edge.** A row with an outcome (a session, a build, a test) carries its state as a 3px
+  bar down its left edge (`data-tone` on a `.ds-table` row, or `.ds-edge` on any other row; the
+  session panel's header carries its session's). It is the cue seen from across the room; the
+  dot and word stay in the row. Ended and no-verdict rows have none. Chosen 2026-12-12 over a
+  brand hue: colour still means state only.
 - **Tables.** Semantic `<table>`, full width of their section, row label column wide enough not to
   wrap, numeric columns and their headers right-aligned with tabular numerals, identifiers in mono,
   body cells aligned to the first text baseline, no zebra stripes (hover and selection use
@@ -259,5 +269,6 @@ The old token names and the keyframe animations have been removed from `tokens.c
 - Works in light and dark; no hard-coded colors.
 - Identifiers in Geist Mono, everything else Geist Sans; weights 400/500/600 only.
 - Borders before shadows; no gradients, glows, pills for labels, eyebrows or nested cards.
+- A list's counts are its tabs; rows with an outcome carry their result edge.
 - Tables and charts follow the rules above.
 - Keyboard, focus and contrast checked.

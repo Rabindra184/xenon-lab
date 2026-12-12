@@ -9,16 +9,17 @@ import {
   FieldError,
   IconAlert,
   IconDownload,
-  Panel,
   Skeleton,
   Status,
   StatusBadge,
   Toggle,
   EmptyState,
+  IconCamera,
   IconTerm,
+  STATE_COLOR,
+  StatusDot,
   useEscapeToClose,
 } from '../primitives';
-import { sectionStyle } from './Account';
 import {
   artifactDownloadUrl,
   fetchSessionArtifacts,
@@ -48,6 +49,14 @@ export const sectionHead = (title: string, note?: ReactNode) => (
     {note && <span style={{ color: 'var(--text-muted)', fontSize: 12 }}>{note}</span>}
   </div>
 );
+
+/** A command's time: milliseconds under a second (most finds and taps), else seconds to one place. */
+const commandDur = (ms: number) =>
+  Math.round(ms) < 1000
+    ? `${Math.round(ms)} ms`
+    : Math.round(ms / 100) < 600
+      ? `${(ms / 1000).toFixed(1)} s`
+      : formatDur(ms);
 
 /** Appium's own log (docs/adr/0026), kept next to the device log when a session asks for it. */
 export const isAppiumLog = (name: string | null | undefined) => name === 'appium-server.log';
@@ -725,15 +734,33 @@ export function SessionEvidence({
       })
       .catch((err) => setFailure(err?.message ?? 'Download failed'));
 
-  const tabs: [string, string][] = [
-    ['summary', 'Summary'],
-    ['timeline', 'Timeline'],
-    ['screens', 'Screenshots'],
-    ['logs', 'Logs'],
-    ['network', 'Network'],
-    ['performance', 'Performance'],
-    ...(recording ? ([['recording', 'Recording']] as [string, string][]) : []),
+  const commandCount = (entries ?? []).filter((e) => e.kind === 'command').length;
+  // A tab says how much it holds once that is known. Where something went wrong the number is
+  // that instead, in red beside a dot and named in words: failed commands, crashes.
+  const tabs: { key: string; label: string; count?: number; alert?: string }[] = [
+    { key: 'summary', label: 'Summary' },
+    failures > 0
+      ? { key: 'timeline', label: 'Timeline', count: failures, alert: 'failed' }
+      : { key: 'timeline', label: 'Timeline', count: entries ? commandCount : undefined },
+    { key: 'screens', label: 'Screenshots', count: shots?.length },
+    crashes.length > 0
+      ? {
+          key: 'logs',
+          label: 'Logs',
+          count: crashes.length,
+          alert: crashes.length === 1 ? 'crash' : 'crashes',
+        }
+      : { key: 'logs', label: 'Logs', count: logs?.length },
+    { key: 'network', label: 'Network' },
+    { key: 'performance', label: 'Performance' },
+    ...(recording ? [{ key: 'recording', label: 'Recording' }] : []),
   ];
+  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const moveTab = (from: number, step: number) => {
+    const next = (from + step + tabs.length) % tabs.length;
+    setTab(tabs[next].key);
+    tabRefs.current[next]?.focus();
+  };
 
   return (
     <aside
@@ -741,7 +768,11 @@ export function SessionEvidence({
       className="fixed bottom-0 right-0 top-14 z-30 flex w-full sm:w-[600px] lg:w-[720px] flex-col overflow-hidden border-l border-line bg-raised"
       style={{ boxShadow: 'var(--shadow-menu)' }}
     >
-      <header className="flex-none border-b border-line px-5 pt-4">
+      {/* The result edge of the row it opened from, carried into the panel's header. */}
+      <header
+        className="ds-edge flex-none border-b border-line px-5 pt-4"
+        data-tone={manualStatus(session) === 'Ended' ? undefined : RESULT[session.status]?.tone}
+      >
         <div className="flex items-start gap-3">
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
@@ -750,14 +781,18 @@ export function SessionEvidence({
                   Ended
                 </StatusBadge>
               ) : (
-                <StatusBadge status={session.status} size="sm" />
+                // "Passed", as the list and the Summary say it, never the Hub's own "success".
+                <StatusBadge
+                  status={session.status === 'success' ? 'passed' : session.status}
+                  size="sm"
+                />
               )}
               {session.origin === 'manual' && (
                 <span className="text-xs text-text-muted">Manual</span>
               )}
               <span className="mono text-xs text-text-muted">{session.id.slice(0, 8)}</span>
             </div>
-            <h2 className="m-0 mt-1.5 truncate text-[16px] leading-6 font-semibold tracking-[-0.2px] text-ink">
+            <h2 className="m-0 mt-1.5 truncate text-[20px] leading-7 font-semibold tracking-[-0.4px] text-ink">
               {session.name ?? `Session ${session.id.slice(0, 8)}`}
             </h2>
             <p className="m-0 mt-0.5 text-xs leading-4 text-text-muted">
@@ -779,32 +814,60 @@ export function SessionEvidence({
             Close
           </Btn>
         </div>
-        <div
-          role="tablist"
-          aria-label="Evidence"
-          className="-mb-px mt-3 flex gap-1 overflow-x-auto"
-        >
-          {tabs.map(([key, label]) => (
+        <div role="tablist" aria-label="Evidence" className="-mb-px mt-3 flex overflow-x-auto">
+          {tabs.map(({ key, label, count, alert }, i) => (
             <button
               key={key}
+              ref={(el) => {
+                tabRefs.current[i] = el;
+              }}
+              id={`evidence-tab-${key}`}
               type="button"
               role="tab"
               aria-selected={tab === key}
+              aria-controls="evidence-panel"
+              aria-label={
+                count !== undefined && count > 0
+                  ? `${label}, ${count.toLocaleString()}${alert ? ` ${alert}` : ''}`
+                  : label
+              }
+              tabIndex={tab === key ? 0 : -1}
               onClick={() => setTab(key)}
-              className={`relative h-9 flex-none whitespace-nowrap px-2 text-[13px] font-medium transition-colors duration-150 ${
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowRight') moveTab(i, 1);
+                else if (e.key === 'ArrowLeft') moveTab(i, -1);
+                else if (e.key === 'Home') moveTab(0, 0);
+                else if (e.key === 'End') moveTab(tabs.length - 1, 0);
+                else return;
+                e.preventDefault();
+              }}
+              className={`relative inline-flex h-10 flex-none items-center gap-1.5 whitespace-nowrap px-2 text-[13px] font-medium transition-colors duration-150 ${
                 tab === key ? 'text-ink' : 'text-text-muted hover:text-ink'
               }`}
             >
               {label}
-              {tab === key && (
-                <span className="absolute inset-x-1 bottom-0 h-0.5 rounded-full bg-ink" />
+              {count !== undefined && count > 0 && (
+                <span
+                  className={`inline-flex items-center gap-1 tabnum font-normal ${
+                    alert ? 'text-state-error-text' : 'text-text-muted'
+                  }`}
+                >
+                  {alert && <StatusDot color={STATE_COLOR.error} size={6} />}
+                  {count.toLocaleString()}
+                </span>
               )}
+              {tab === key && <span className="absolute inset-x-1 bottom-0 h-0.5 bg-ink" />}
             </button>
           ))}
         </div>
       </header>
 
-      <div className="flex-1 overflow-y-auto px-5 py-5">
+      <div
+        id="evidence-panel"
+        role="tabpanel"
+        aria-labelledby={`evidence-tab-${tab}`}
+        className="flex-1 overflow-y-auto px-5 py-5"
+      >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           {failure && <FieldError>{failure}</FieldError>}
 
@@ -882,7 +945,7 @@ export function SessionEvidence({
                   {sectionHead(
                     'Command timeline',
                     entries
-                      ? `${entries.filter((e) => e.kind === 'command').length} commands · ${failures} failed`
+                      ? `${commandCount} ${commandCount === 1 ? 'command' : 'commands'} · ${failures} failed`
                       : undefined,
                   )}
                   <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
@@ -910,7 +973,7 @@ export function SessionEvidence({
                 )}
                 {shown.length > 0 && (
                   <div
-                    style={{ overflowX: 'auto', border: '1px solid var(--line)', borderRadius: 6 }}
+                    style={{ overflowX: 'auto', border: '1px solid var(--line)', borderRadius: 12 }}
                   >
                     <table className="ds-table">
                       <thead>
@@ -936,6 +999,7 @@ export function SessionEvidence({
                             <Fragment key={e.id}>
                               <tr
                                 id={`cmd-${e.id}`}
+                                data-tone={e.kind === 'command' && failed(e) ? 'error' : undefined}
                                 title={`Command id ${e.id}`}
                                 ref={current ? atRow : undefined}
                                 aria-current={current ? 'true' : undefined}
@@ -1017,7 +1081,7 @@ export function SessionEvidence({
                                     <div
                                       className="mono"
                                       style={{
-                                        color: 'var(--text-primary)',
+                                        color: 'var(--state-error-text)',
                                         fontSize: 12,
                                         marginTop: 2,
                                       }}
@@ -1029,9 +1093,13 @@ export function SessionEvidence({
                                     <div
                                       className="mono"
                                       style={{
-                                        color: 'var(--text-muted)',
+                                        color: 'var(--text-secondary)',
+                                        background: 'var(--surface-inset)',
+                                        borderRadius: 6,
+                                        padding: '6px 8px',
                                         fontSize: 12,
-                                        marginTop: 2,
+                                        lineHeight: '18px',
+                                        marginTop: 6,
                                         whiteSpace: 'pre-wrap',
                                         wordBreak: 'break-word',
                                         maxWidth: 640,
@@ -1059,7 +1127,7 @@ export function SessionEvidence({
                                       className="tabnum sm:hidden"
                                       style={{ color: 'var(--text-muted)', fontSize: 12 }}
                                     >
-                                      Took {e.durationMs} ms
+                                      Took {commandDur(e.durationMs)}
                                     </div>
                                   )}
                                   {e.screenshotArtifactId && (
@@ -1080,7 +1148,7 @@ export function SessionEvidence({
                                   className="num tabnum hidden sm:table-cell"
                                   style={{ whiteSpace: 'nowrap' }}
                                 >
-                                  {e.kind === 'command' ? `${e.durationMs} ms` : '—'}
+                                  {e.kind === 'command' ? commandDur(e.durationMs) : '—'}
                                 </td>
                               </tr>
                               {openShot === e.id && e.screenshotArtifactId && (
@@ -1119,11 +1187,16 @@ export function SessionEvidence({
                 )}
                 {shots === null && !failure && <Skeleton height={20} />}
                 {shots !== null && shots.length === 0 && (
-                  <p style={{ margin: 0, color: 'var(--text-secondary)' }}>
-                    {running
-                      ? 'A screenshot is taken when a command fails or a step asks for one.'
-                      : 'None: no command failed and no step asked for one.'}
-                  </p>
+                  <EmptyState
+                    compact
+                    icon={IconCamera}
+                    title="No screenshots"
+                    note={
+                      running
+                        ? 'One is taken when a command fails or a step asks for one.'
+                        : 'No command failed with a screen to show, and no step asked for one.'
+                    }
+                  />
                 )}
                 {shots !== null && shots.length > 0 && <ScreenshotGallery shots={shots} />}
               </section>
@@ -1149,48 +1222,58 @@ export function SessionEvidence({
                 {sectionHead('Logs')}
                 {logs === null && !failure && <Skeleton height={20} />}
                 {logs !== null && logs.length === 0 && (
-                  <p style={{ margin: 0, color: 'var(--text-secondary)' }}>
-                    {running
-                      ? 'The device log is stored when the session ends.'
-                      : 'No log has arrived for this session. The device log is uploaded shortly after the session ends, unless the session turned it off (xenon:deviceLogs).'}
-                  </p>
+                  <EmptyState
+                    compact
+                    icon={IconTerm}
+                    title={running ? 'No logs yet' : 'No logs'}
+                    note={
+                      running
+                        ? 'The device log is stored when the session ends.'
+                        : 'The device log arrives shortly after a session ends, unless the session turned it off with xenon:deviceLogs.'
+                    }
+                  />
                 )}
                 {logs !== null && logs.length > 0 && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                    {logs.map((l) => (
-                      <div key={l.id} style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                        <span style={{ fontWeight: 500 }}>
-                          {isAppiumLog(l.name)
-                            ? 'Appium log'
-                            : isCrashReport(l.name)
-                              ? 'Crash report'
-                              : 'Device log'}
-                        </span>
-                        <span className="mono" style={{ color: 'var(--text-muted)' }}>
-                          {l.name}
-                        </span>
-                        <span className="tabnum" style={{ color: 'var(--text-muted)' }}>
-                          {formatSize(l.size)}
-                        </span>
-                        <Btn
-                          variant="outline"
-                          size="sm"
-                          active={openLog === l.id}
-                          aria-expanded={openLog === l.id}
-                          onClick={() => setOpenLog(openLog === l.id ? null : l.id)}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                    <ul className="m-0 list-none divide-y divide-line rounded-card border border-line p-0">
+                      {logs.map((l) => (
+                        <li
+                          key={l.id}
+                          className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2.5"
                         >
-                          {openLog === l.id ? 'Hide' : 'View'}
-                        </Btn>
-                        <Btn
-                          variant="outline"
-                          size="sm"
-                          icon={<IconDownload size={16} />}
-                          onClick={() => void download(l.id)}
-                        >
-                          Download
-                        </Btn>
-                      </div>
-                    ))}
+                          <span className="flex min-w-0 flex-1 flex-col">
+                            <span className="text-[13px] font-medium leading-5 text-ink">
+                              {isAppiumLog(l.name)
+                                ? 'Appium log'
+                                : isCrashReport(l.name)
+                                  ? 'Crash report'
+                                  : 'Device log'}
+                            </span>
+                            <span className="truncate text-xs leading-4 text-text-muted">
+                              <span className="mono">{l.name}</span>
+                              <span className="tabnum">, {formatSize(l.size)}</span>
+                            </span>
+                          </span>
+                          <Btn
+                            variant="outline"
+                            size="sm"
+                            active={openLog === l.id}
+                            aria-expanded={openLog === l.id}
+                            onClick={() => setOpenLog(openLog === l.id ? null : l.id)}
+                          >
+                            {openLog === l.id ? 'Hide' : 'View'}
+                          </Btn>
+                          <Btn
+                            variant="outline"
+                            size="sm"
+                            icon={<IconDownload size={16} />}
+                            onClick={() => void download(l.id)}
+                          >
+                            Download
+                          </Btn>
+                        </li>
+                      ))}
+                    </ul>
                     {!running && !logs.some((l) => isAppiumLog(l.name)) && (
                       <p style={{ margin: 0, fontSize: 12, color: 'var(--text-muted)' }}>
                         Appium&apos;s own log is kept when a session sets{' '}

@@ -56,7 +56,7 @@ function Row({
         columnGap: 16,
         rowGap: 4,
         padding: '6px 0',
-        borderTop: '1px solid var(--border)',
+        borderTop: '1px solid var(--line)',
       }}
     >
       <span style={{ ...cell, display: 'flex', alignItems: 'center', gap: 8, width: 130 }}>
@@ -243,8 +243,9 @@ export function SessionPerformance({
             />
           ))}
           <p style={{ margin: '8px 0 0', color: 'var(--text-muted)', fontSize: 12 }}>
-            {samples.length} samples every {Math.round((data!.intervalMs ?? 2000) / 1000)} s. CPU is
-            a share of the whole device; app figures need the app's process to be running.
+            {samples.length} {samples.length === 1 ? 'sample' : 'samples'}, one every{' '}
+            {Math.round((data!.intervalMs ?? 2000) / 1000)} s. CPU is a share of the whole device;
+            app figures need the app's process to be running.
             {data!.platform === 'ios' && !data!.series.appCpu
               ? ' iPhones report app figures only when the session names its app (appium:bundleId).'
               : ''}

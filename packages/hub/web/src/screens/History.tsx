@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import {
   Btn,
+  CountTabs,
   STATE_COLOR,
   StatusDot,
   EmptyState,
@@ -25,7 +26,7 @@ import {
   Status,
   StatusBadge,
 } from '../primitives';
-import type { StateTone } from '../primitives';
+import type { CountChip, StateTone } from '../primitives';
 import { Page, sectionStyle } from './Account';
 import { FilterPill, stickyTh } from './Sessions';
 import { SessionEvidence } from './SessionEvidence';
@@ -204,182 +205,238 @@ function DayChart({ daily }: { daily: { day: string; passed: number; failed: num
   );
 }
 
+/** A change in pass rate as words, in the state's text colour when it moved. */
+function DeltaWords({ delta, periodWords }: { delta: number; periodWords: string }) {
+  return (
+    <span
+      style={{
+        color:
+          delta === 0 ? undefined : delta > 0 ? 'var(--state-ok-text)' : 'var(--state-error-text)',
+      }}
+    >
+      {delta === 0
+        ? `no change on the ${periodWords} before`
+        : `${delta > 0 ? 'up' : 'down'} ${Math.abs(delta)} points on the ${periodWords} before`}
+    </span>
+  );
+}
+
 /**
- * The page's verdict: pass rate and its change, the numbers beside it, sessions per day as one
- * stacked bar each, and the commonest reasons sessions failed (a click filters to them).
+ * The verdict at the end of the count tabs: the pass rate as one figure, and one caption with
+ * what it is made of, its change on the period before and the median length.
  */
-function ResultsPanel({
+function PassRateLine({
   summary,
   periodWords,
-  since,
-  onReason,
-  onOverLimit,
+  noun = 'passed',
 }: {
   summary: RunSummary | null;
   periodWords: string | null;
-  /** Start of the period, so the chart has a bar for every day of it. */
-  since: string | undefined;
-  onReason: (category: string) => void;
-  /** Shows only the sessions over their performance limits. */
-  onOverLimit?: () => void;
+  /** What the rate is of: "passed" on Sessions, "of sessions passed" on Builds. */
+  noun?: string;
 }) {
-  if (!summary) {
-    return (
-      <Panel style={sectionStyle}>
-        <Skeleton height={140} />
-      </Panel>
-    );
-  }
-  const { current, previous, runningNow, daily, failureCategories } = summary;
+  if (!summary) return <Skeleton width={200} height={36} />;
+  const { current, previous } = summary;
   const now = rate(current.passed, current.failed);
   const before = previous ? rate(previous.passed, previous.failed) : null;
   const delta = now !== null && before !== null && periodWords ? now - before : null;
-  const maxReason = Math.max(1, ...failureCategories.map((c) => c.count));
-  const stat = (label: string, value: ReactNode, note?: string, bad?: boolean) => (
-    <div>
-      <dt style={{ fontSize: 12, color: 'var(--text-muted)' }}>{label}</dt>
-      <dd
-        className="tabnum"
-        style={{
-          margin: '2px 0 0',
-          fontSize: 18,
-          lineHeight: '24px',
-          fontWeight: 600,
-          color: bad ? 'var(--state-error-text)' : undefined,
-        }}
-      >
-        {value}
-      </dd>
-      {note && <dd style={{ margin: 0, fontSize: 12, color: 'var(--text-muted)' }}>{note}</dd>}
+  const finished = current.passed + current.failed;
+  return (
+    <div className="min-w-0">
+      <div className="text-sm leading-5">
+        <span className="tabnum font-semibold text-ink">{now === null ? '—' : `${now}%`}</span>{' '}
+        <span className="text-text-secondary">{noun}</span>
+      </div>
+      <div className="tabnum text-xs leading-4 text-text-muted">
+        {finished > 0
+          ? `${current.passed.toLocaleString()} passed of ${finished.toLocaleString()} finished`
+          : 'No finished sessions'}
+        {delta !== null && periodWords && (
+          <>
+            , <DeltaWords delta={delta} periodWords={periodWords} />
+          </>
+        )}
+        {current.medianDurationMs !== null && `, median ${formatDur(current.medianDurationMs)}`}
+      </div>
     </div>
   );
+}
+
+/** Opens and closes a page's chart, remembered in this browser under `key`. */
+function useRemembered(key: string): [boolean, (v: boolean) => void] {
+  const [open, setOpen] = useState(() => {
+    try {
+      return localStorage.getItem(key) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const set = (v: boolean) => {
+    setOpen(v);
+    try {
+      localStorage.setItem(key, v ? '1' : '0');
+    } catch {
+      // Private mode: the choice lasts for this page only.
+    }
+  };
+  return [open, set];
+}
+
+/** The button that opens a list's day chart; hidden until there is a day to draw. */
+function ChartToggle({
+  open,
+  onToggle,
+  label,
+}: {
+  open: boolean;
+  onToggle: (v: boolean) => void;
+  label: string;
+}) {
+  return (
+    <Btn
+      size="sm"
+      icon={open ? <IconChevUp size={14} /> : <IconChevDown size={14} />}
+      aria-expanded={open}
+      onClick={() => onToggle(!open)}
+    >
+      {open ? 'Hide days' : label}
+    </Btn>
+  );
+}
+
+/**
+ * Behind the chart toggle: finished sessions per day as stacked bars and, where a click can
+ * filter by them, the commonest reasons sessions failed.
+ */
+function DaysPanel({
+  summary,
+  since,
+  onReason,
+}: {
+  summary: RunSummary;
+  /** Start of the period, so the chart has a bar for every day of it. */
+  since: string | undefined;
+  onReason?: (category: string) => void;
+}) {
+  const { daily, failureCategories, current } = summary;
+  const maxReason = Math.max(1, ...failureCategories.map((c) => c.count));
   return (
     <section
-      aria-label="Results"
-      className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_340px] bg-raised border border-line rounded-card overflow-hidden"
-      style={sectionStyle}
+      aria-label="Sessions by day"
+      className={`grid grid-cols-1 border-b border-line ${onReason ? 'lg:grid-cols-[minmax(0,1fr)_320px]' : ''}`}
     >
-      <div className="min-w-0 p-5 flex flex-col gap-5">
-        <div className="flex flex-wrap items-end gap-x-8 gap-y-4">
-          <div>
-            <div className="text-sm leading-5 text-text-secondary">Pass rate</div>
-            <div className="tabnum mt-1 text-[34px] leading-10 font-semibold tracking-[-1px]">
-              {now === null ? '—' : `${now}%`}
-            </div>
-            <div
-              className="text-xs leading-4 font-medium"
-              style={{
-                color:
-                  delta === null || delta === 0
-                    ? 'var(--text-muted)'
-                    : delta > 0
-                      ? 'var(--state-ok-text)'
-                      : 'var(--state-error-text)',
-              }}
-            >
-              {delta !== null
-                ? delta === 0
-                  ? `No change on the ${periodWords} before`
-                  : `${delta > 0 ? '+' : '−'}${Math.abs(delta)} points on the ${periodWords} before`
-                : now !== null
-                  ? `${current.passed} of ${current.passed + current.failed} passed`
-                  : 'No finished sessions'}
-            </div>
+      <figure className="m-0 min-w-0 p-4">
+        <figcaption className="mb-3 text-[14px] font-semibold leading-5 tracking-[-0.14px] text-ink">
+          Finished sessions by day
+        </figcaption>
+        <DayChart daily={padDays(daily ?? [], since, Date.now())} />
+      </figure>
+      {onReason && (
+        <div className="min-w-0 border-t border-line lg:border-t-0 lg:border-l">
+          <div className="px-4 pt-4 pb-2 text-[14px] font-semibold leading-5 tracking-[-0.14px]">
+            Top failure reasons
           </div>
-          <dl className="m-0 flex flex-wrap gap-x-6 gap-y-3 sm:border-l sm:border-line sm:pl-6">
-            {stat(
-              'Failed',
-              current.failed.toLocaleString(),
-              `of ${current.total.toLocaleString()} sessions`,
-              current.failed > 0,
-            )}
-            {stat('Running now', runningNow.toLocaleString())}
-            {stat(
-              'Median length',
-              current.medianDurationMs === null ? '—' : formatDur(current.medianDurationMs),
-              'of ended sessions',
-            )}
-            {(current.overLimit ?? 0) > 0 && (
-              <div>
-                <dt style={{ fontSize: 12, color: 'var(--text-muted)' }}>Over limit</dt>
-                <dd style={{ margin: '2px 0 0' }}>
+          {failureCategories.length === 0 ? (
+            <p className="m-0 px-4 pb-4 text-sm text-text-muted">
+              {current.failed === 0
+                ? 'Nothing failed in this range.'
+                : 'No failure has a category yet.'}
+            </p>
+          ) : (
+            <ul className="m-0 list-none px-2 pb-3">
+              {failureCategories.map((c) => (
+                <li key={c.category}>
                   <button
                     type="button"
-                    onClick={onOverLimit}
-                    title="Show the sessions over their CPU or memory limits"
-                    className="tabnum"
-                    style={{
-                      background: 'none',
-                      border: 0,
-                      padding: 0,
-                      cursor: 'pointer',
-                      fontSize: 18,
-                      lineHeight: '24px',
-                      fontWeight: 600,
-                      color: 'var(--text-primary)',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 6,
-                    }}
+                    onClick={() => onReason(c.category)}
+                    title={`Show sessions that failed with ${sentence(c.category).toLowerCase()}`}
+                    className="flex w-full flex-col gap-1.5 rounded-control px-2 py-2 text-left transition-colors duration-150 hover:bg-inset"
                   >
-                    <StatusDot color={STATE_COLOR.warn} size={8} />
-                    {current.overLimit!.toLocaleString()}
-                  </button>
-                </dd>
-                <dd style={{ margin: 0, fontSize: 12, color: 'var(--text-muted)' }}>
-                  CPU or memory limits
-                </dd>
-              </div>
-            )}
-          </dl>
-        </div>
-        {daily && daily.length > 0 && <DayChart daily={padDays(daily, since, Date.now())} />}
-      </div>
-      <div className="min-w-0 border-t border-line lg:border-t-0 lg:border-l flex flex-col">
-        <div className="px-5 pt-4 pb-2 text-[14px] font-semibold">Top failure reasons</div>
-        {failureCategories.length === 0 ? (
-          <p className="m-0 px-5 pb-4 text-sm text-text-muted">
-            {current.failed === 0
-              ? 'Nothing failed in this range.'
-              : 'No failure has a category yet.'}
-          </p>
-        ) : (
-          <ul className="m-0 p-0 list-none px-2 pb-3">
-            {failureCategories.map((c) => (
-              <li key={c.category}>
-                <button
-                  type="button"
-                  onClick={() => onReason(c.category)}
-                  title={`Show sessions that failed with ${sentence(c.category).toLowerCase()}`}
-                  className="w-full flex flex-col gap-1.5 rounded-control px-3 py-2 text-left hover:bg-canvas transition-colors duration-150"
-                >
-                  <span className="flex w-full items-center gap-2">
-                    <span className="min-w-0 flex-1 truncate font-medium text-ink">
-                      {sentence(c.category)}
+                    <span className="flex w-full items-center gap-2">
+                      <span className="min-w-0 flex-1 truncate font-medium text-ink">
+                        {sentence(c.category)}
+                      </span>
+                      <span className="tabnum font-medium">{c.count}</span>
                     </span>
-                    <span className="tabnum font-medium">{c.count}</span>
-                  </span>
-                  <span className="h-1 w-full overflow-hidden rounded-full bg-inset">
-                    <span
-                      className="block h-full rounded-full"
-                      style={{
-                        width: `${(c.count / maxReason) * 100}%`,
-                        background: 'var(--state-error)',
-                        opacity: 0.7,
-                      }}
-                    />
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
+                    <span className="h-1 w-full overflow-hidden bg-inset">
+                      <span
+                        className="block h-full"
+                        style={{
+                          width: `${(c.count / maxReason) * 100}%`,
+                          background: 'var(--state-error)',
+                        }}
+                      />
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
     </section>
   );
 }
 
+/**
+ * The failure reasons as one-click filters, in the toolbar while failed sessions are shown: the
+ * chosen one pressed, a second click clears it.
+ */
+function ReasonFilters({
+  reasons,
+  value,
+  onChange,
+}: {
+  reasons: { category: string; count: number }[];
+  value: string | null;
+  onChange: (category: string | null) => void;
+}) {
+  // The summary names its five commonest reasons: a chosen one that left them (another period, a
+  // search) stays as a button, or the list would be filtered with nothing saying so.
+  if (value && !reasons.some((c) => c.category === value)) {
+    reasons = [...reasons, { category: value, count: 0 }];
+  }
+  if (reasons.length === 0) return null;
+  return (
+    <div
+      role="group"
+      aria-label="Failed with"
+      className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2.5"
+    >
+      <span className="text-[13px] text-text-muted">Failed with</span>
+      {reasons.map((c) => {
+        const on = value === c.category;
+        return (
+          <Btn
+            key={c.category}
+            size="sm"
+            aria-pressed={on}
+            active={on}
+            title={
+              on
+                ? 'Show every failed session again'
+                : `Show the sessions that failed with ${sentence(c.category).toLowerCase()}`
+            }
+            onClick={() => onChange(on ? null : c.category)}
+          >
+            {sentence(c.category)}
+            <span className="tabnum font-normal text-text-muted">{c.count}</span>
+          </Btn>
+        );
+      })}
+    </div>
+  );
+}
+
 // ───────── Session table ─────────
+
+/** A session row's result edge; a manual session has no result, so an ended one has none. */
+function rowTone(s: RunSession): StateTone | undefined {
+  const manual = manualStatus(s);
+  if (manual === 'Running') return 'busy';
+  if (manual === 'Ended') return undefined;
+  return STATUS_CHIP_TONE[statusWord(s.status)];
+}
 
 /** Loads the filtered sessions a page at a time; `filter` or `refresh` changing starts over. */
 function useRunPages(filter: RunFilter, refresh = 0) {
@@ -583,6 +640,7 @@ function SessionTable({
                 {sessions.map((s) => (
                   <tr
                     key={s.id}
+                    data-tone={rowTone(s)}
                     style={openId === s.id ? { background: 'var(--surface-inset)' } : undefined}
                   >
                     <td style={{ maxWidth: 320 }}>
@@ -1042,35 +1100,47 @@ export function SessionsPage({
   // The status buttons count every status, so their numbers come from the summary without one.
   // A kept manual session changes the counts under Manual and All.
   const all = useSummary(unfiltered, refresh);
-  const statusCounts: Record<string, number | undefined> = all
-    ? {
-        '': all.current.total,
-        passed: all.current.passed,
-        failed: all.current.failed,
-        running: all.current.running,
-        other: all.current.other,
-      }
-    : {};
+  // With a reason chosen, the summary holds that reason alone; the filters still offer them all.
+  const withoutReason: RunFilter = { ...unfiltered };
+  delete withoutReason.category;
+  const others = useSummary(category ? withoutReason : null, refresh);
+  // Kept while a new summary loads, so a pressed reason does not blink out of the toolbar.
+  const lastReasons = useRef<RunSummary['failureCategories']>([]);
+  const reasonSource = category ? others : all;
+  if (reasonSource) lastReasons.current = reasonSource.failureCategories;
+  const reasons = lastReasons.current;
+  const [daysOpen, setDaysOpen] = useRemembered('xenon.sessions.chartOpen');
+  const tabs: CountChip[] = STATUS_OPTIONS.map(([key, label]) => ({
+    key,
+    label: key === '' ? 'All sessions' : label,
+    tone: STATUS_CHIP_TONE[key],
+    count: all
+      ? {
+          '': all.current.total,
+          passed: all.current.passed,
+          failed: all.current.failed,
+          running: all.current.running,
+          other: all.current.other,
+        }[key]
+      : undefined,
+  }));
+  const periodWords =
+    period === 'all' || q || tag || category || recorded || overLimit || build
+      ? null
+      : PERIOD_WORDS[period];
+  const overLimitCount = all?.current.overLimit ?? 0;
 
   return (
     <Page
       title="Sessions"
       subtitle="Every session your organisation ran, with its result and evidence"
+      right={<ExportButtons filter={filter} onMessage={setMessage} />}
     >
-      <ResultsPanel
-        summary={all}
-        since={since}
-        periodWords={
-          period === 'all' || q || tag || category || recorded || overLimit || build
-            ? null
-            : PERIOD_WORDS[period]
-        }
-        onReason={(c) => {
-          setStatus('failed');
-          setCategory(c);
-        }}
-        onOverLimit={() => setOverLimit(true)}
-      />
+      {message && (
+        <div role="status" className="text-sm text-text-secondary">
+          {message}
+        </div>
+      )}
       <PerformanceTrend filter={unfiltered} by="day" collapsible />
       <RecentManual
         onKept={(s) => {
@@ -1081,41 +1151,40 @@ export function SessionsPage({
         }}
       />
       <Panel noPad style={sectionStyle}>
-        <div
-          role="tablist"
-          aria-label="Status"
-          className="flex gap-1 overflow-x-auto border-b border-line px-3"
-        >
-          {STATUS_OPTIONS.map(([key, label]) => {
-            const on = status === key;
-            const n = statusCounts[key];
-            return (
-              <button
-                key={key || 'all'}
-                type="button"
-                role="tab"
-                aria-selected={on}
-                onClick={() => setStatus(key)}
-                className={`relative h-11 flex-none inline-flex items-center gap-1.5 whitespace-nowrap px-2.5 text-sm font-medium transition-colors duration-150 ${
-                  on ? 'text-ink' : 'text-text-muted hover:text-ink'
-                }`}
-              >
-                {STATUS_CHIP_TONE[key] && (
-                  <StatusDot color={STATE_COLOR[STATUS_CHIP_TONE[key]!]} size={6} />
-                )}
-                {key === '' ? 'All sessions' : label}
-                {n !== undefined && (
-                  <span
-                    className={`tabnum text-xs ${on ? 'text-text-secondary' : 'text-text-muted'}`}
-                  >
-                    {n.toLocaleString()}
-                  </span>
-                )}
-                {on && <span className="absolute inset-x-1.5 bottom-0 h-0.5 rounded-full bg-ink" />}
-              </button>
-            );
-          })}
-        </div>
+        <CountTabs
+          label="Status"
+          value={status}
+          onChange={(key) => {
+            setStatus(key);
+            // A reason belongs to failed sessions; leaving them drops it.
+            if (key !== 'failed') setCategory(null);
+          }}
+          options={tabs}
+          controls="sessions-list"
+          trailing={
+            <>
+              <PassRateLine summary={all} periodWords={periodWords} />
+              {all && (all.daily?.length ?? 0) > 0 && (
+                <ChartToggle open={daysOpen} onToggle={setDaysOpen} label="Sessions by day" />
+              )}
+            </>
+          }
+        />
+        {daysOpen && all && (all.daily?.length ?? 0) > 0 && (
+          <DaysPanel
+            summary={all}
+            since={since}
+            // Under Failed the reasons are already the toolbar's filters.
+            onReason={
+              status === 'failed'
+                ? undefined
+                : (c) => {
+                    setStatus('failed');
+                    setCategory(c);
+                  }
+            }
+          />
+        )}
         <div style={toolbar}>
           <FilterPill
             label="period"
@@ -1138,23 +1207,30 @@ export function SessionsPage({
               ['true', 'Recorded'],
             ]}
           />
-          {build && <ActiveFilter label="Build" value={build} onClear={() => setBuild(null)} />}
-          {tag && <ActiveFilter label="Tag" value={tag} onClear={() => setTag(null)} />}
-          {overLimit && (
+          {overLimit ? (
             <ActiveFilter
               label="Performance"
               value="Over limit"
               plain
               onClear={() => setOverLimit(false)}
             />
+          ) : (
+            overLimitCount > 0 && (
+              <Btn
+                size="md"
+                icon={<StatusDot color={STATE_COLOR.warn} size={8} />}
+                title="Show the sessions over their CPU or memory limits"
+                onClick={() => setOverLimit(true)}
+              >
+                Over limit
+                <span className="tabnum font-normal text-text-muted">
+                  {overLimitCount.toLocaleString()}
+                </span>
+              </Btn>
+            )
           )}
-          {category && (
-            <ActiveFilter
-              label="Failure"
-              value={sentence(category)}
-              onClear={() => setCategory(null)}
-            />
-          )}
+          {build && <ActiveFilter label="Build" value={build} onClear={() => setBuild(null)} />}
+          {tag && <ActiveFilter label="Tag" value={tag} onClear={() => setTag(null)} />}
           <Input
             icon={<IconSearch size={14} />}
             placeholder="Search name, device, failure"
@@ -1162,34 +1238,29 @@ export function SessionsPage({
             onChange={(e) => setSearch(e.target.value)}
             style={{ flex: '1 1 140px', minWidth: 120, maxWidth: 320 }}
           />
-          <span style={{ flex: 1 }} />
-          <ExportButtons filter={filter} onMessage={setMessage} />
         </div>
-        {message && (
-          <div
-            role="status"
-            style={{ padding: '8px 12px', fontSize: 14, color: 'var(--text-secondary)' }}
-          >
-            {message}
-          </div>
+        {status === 'failed' && (
+          <ReasonFilters reasons={reasons} value={category} onChange={setCategory} />
         )}
-        <SessionTable
-          filter={filter}
-          onTag={setTag}
-          stickyHeader
-          onBuild={onOpenBuild ?? setBuild}
-          onInspect={onInspect}
-          openId={openSession}
-          onOpenChange={onOpenSession}
-          refresh={refresh}
-          empty={
-            <EmptyState
-              icon={IconSessions}
-              title="No sessions match"
-              note="Sessions appear here once they start. Change the period or clear a filter to see more."
-            />
-          }
-        />
+        <div id="sessions-list">
+          <SessionTable
+            filter={filter}
+            onTag={setTag}
+            stickyHeader
+            onBuild={onOpenBuild ?? setBuild}
+            onInspect={onInspect}
+            openId={openSession}
+            onOpenChange={onOpenSession}
+            refresh={refresh}
+            empty={
+              <EmptyState
+                icon={IconSessions}
+                title="No sessions match"
+                note="Sessions appear here once they start. Change the period or clear a filter to see more."
+              />
+            }
+          />
+        </div>
       </Panel>
     </Page>
   );
@@ -1219,8 +1290,6 @@ export function BuildsPage({
     <BuildList onOpen={onOpenChange} />
   );
 }
-
-const BUILD_STATUSES = ['running', 'failed', 'passed', 'other'] as const;
 
 /** Passed, failed and running sessions of `total`, as one bar. */
 function ResultBar({
@@ -1258,82 +1327,6 @@ function ResultBar({
 /** First session to latest activity: what the Hub knows of how long a build took. */
 const spanOf = (b: BuildSummary) => Date.parse(b.lastActivityAt) - Date.parse(b.startedAt);
 
-/** A tab strip whose tabs count what they would show, like the other pages. */
-function StatusTabs({
-  value,
-  onChange,
-  options,
-  counts,
-  label,
-}: {
-  value: string;
-  onChange: (v: string) => void;
-  options: [string, string][];
-  counts: Record<string, number | undefined>;
-  label: string;
-}) {
-  return (
-    <div
-      role="tablist"
-      aria-label={label}
-      className="flex gap-1 overflow-x-auto border-b border-line px-3"
-    >
-      {options.map(([key, text]) => {
-        const on = value === key;
-        const n = counts[key];
-        return (
-          <button
-            key={key || 'all'}
-            type="button"
-            role="tab"
-            aria-selected={on}
-            onClick={() => onChange(key)}
-            className={`relative h-11 flex-none inline-flex items-center gap-1.5 whitespace-nowrap px-2.5 text-sm font-medium transition-colors duration-150 ease-out ${
-              on ? 'text-ink' : 'text-text-muted hover:text-ink'
-            }`}
-          >
-            {STATUS_CHIP_TONE[key] && (
-              <StatusDot color={STATE_COLOR[STATUS_CHIP_TONE[key]!]} size={6} />
-            )}
-            {text}
-            {n !== undefined && (
-              <span className={`tabnum text-xs ${on ? 'text-text-secondary' : 'text-text-muted'}`}>
-                {n.toLocaleString()}
-              </span>
-            )}
-            {on && <span className="absolute inset-x-1.5 bottom-0 h-0.5 rounded-full bg-ink" />}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
-// Whether the Builds list shows its day chart, per browser: the list comes first.
-const BUILDS_CHART_KEY = 'xenon.builds.chartOpen';
-const readChartOpen = () => {
-  try {
-    return localStorage.getItem(BUILDS_CHART_KEY) === '1';
-  } catch {
-    return false;
-  }
-};
-
-/** One figure of a summary line: a caption, its value, and a note beside the value. */
-function Figure({ label, value, note }: { label: string; value: ReactNode; note?: ReactNode }) {
-  return (
-    <div className="min-w-0">
-      <dt className="text-xs leading-4 text-text-muted">{label}</dt>
-      <dd className="m-0 mt-0.5 flex flex-wrap items-baseline gap-x-2">
-        <span className="tabnum text-[20px] font-semibold leading-7 tracking-[-0.4px] text-ink">
-          {value}
-        </span>
-        {note}
-      </dd>
-    </div>
-  );
-}
-
 function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
   const [period, setPeriod] = useState<Period>('30d');
   const [search, setSearch] = useState('');
@@ -1342,15 +1335,7 @@ function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
   const [builds, setBuilds] = useState<BuildSummary[] | null>(null);
   const [error, setError] = useState<Error | null>(null);
   const [message, setMessage] = useState<string | null>(null);
-  const [chartOpen, setChartOpenState] = useState(readChartOpen);
-  const setChartOpen = (v: boolean) => {
-    setChartOpenState(v);
-    try {
-      localStorage.setItem(BUILDS_CHART_KEY, v ? '1' : '0');
-    } catch {
-      // Private mode: the choice lasts for this page only.
-    }
-  };
+  const [chartOpen, setChartOpen] = useRemembered('xenon.builds.chartOpen');
   // `since` is taken when the period changes, not on every render: it keys the requests.
   const [since, setSince] = useState(() => sinceOf(period));
   useEffect(() => setSince(sinceOf(period)), [period]);
@@ -1371,24 +1356,18 @@ function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
   // The summary covers the period, not the search: it is the state of the lab, not of a query.
   const overview = useSummary(since ? { since } : {});
 
-  const counts: Record<string, number | undefined> = builds
-    ? {
-        '': builds.length,
-        ...Object.fromEntries(
-          BUILD_STATUSES.map((st) => [st, builds.filter((b) => b.status === st).length]),
-        ),
-      }
-    : {};
+  const count = (st: string) =>
+    builds ? (st ? builds.filter((b) => b.status === st).length : builds.length) : undefined;
+  const tabs: CountChip[] = [
+    { key: '', label: 'All builds', count: count('') },
+    { key: 'failed', label: 'Failed', tone: 'error', count: count('failed') },
+    { key: 'running', label: 'Running', tone: 'busy', count: count('running') },
+    { key: 'passed', label: 'Passed', tone: 'ok', count: count('passed') },
+    { key: 'other', label: 'No verdict', tone: 'off', count: count('other') },
+  ];
   const rows = (builds ?? []).filter((b) => !chip || b.status === chip);
-  const cur = overview?.current;
-  const now = cur ? rate(cur.passed, cur.failed) : null;
-  const before = overview?.previous
-    ? rate(overview.previous.passed, overview.previous.failed)
-    : null;
-  const delta = now !== null && before !== null ? now - before : null;
-  const daily = overview?.daily ?? null;
   const periodWords = period === 'all' ? null : PERIOD_WORDS[period];
-  const finished = cur ? cur.passed + cur.failed : 0;
+  const hasDays = (overview?.daily?.length ?? 0) > 0;
 
   return (
     <Page
@@ -1416,85 +1395,27 @@ function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
         </div>
       )}
 
-      {/* One line of figures, not a panel: the list below is what the page is for. */}
-      <section aria-label="Summary" className="flex flex-col gap-3" style={sectionStyle}>
-        {!overview ? (
-          <Skeleton height={48} />
-        ) : (
-          <div className="flex flex-wrap items-end justify-between gap-x-10 gap-y-3">
-            <dl className="m-0 flex min-w-0 flex-wrap gap-x-10 gap-y-3">
-              <Figure
-                label="Session pass rate"
-                value={now === null ? '—' : `${now}%`}
-                note={
-                  <span className="tabnum text-xs leading-4 text-text-muted">
-                    {finished > 0
-                      ? `${cur!.passed.toLocaleString()} of ${finished.toLocaleString()} finished`
-                      : 'No finished sessions'}
-                    {delta !== null && periodWords && (
-                      <>
-                        {' · '}
-                        <span
-                          style={{
-                            color:
-                              delta === 0
-                                ? undefined
-                                : delta > 0
-                                  ? 'var(--state-ok-text)'
-                                  : 'var(--state-error-text)',
-                          }}
-                        >
-                          {delta === 0
-                            ? `no change on the ${periodWords} before`
-                            : `${delta > 0 ? 'up' : 'down'} ${Math.abs(delta)} points on the ${periodWords} before`}
-                        </span>
-                      </>
-                    )}
-                  </span>
-                }
-              />
-              <Figure label="Sessions" value={cur ? cur.total.toLocaleString() : '—'} />
-              <Figure
-                label="Median session"
-                value={cur?.medianDurationMs != null ? formatDur(cur.medianDurationMs) : '—'}
-              />
-            </dl>
-            {daily && daily.length > 0 && (
-              <Btn
-                size="sm"
-                icon={chartOpen ? <IconChevUp size={14} /> : <IconChevDown size={14} />}
-                aria-expanded={chartOpen}
-                onClick={() => setChartOpen(!chartOpen)}
-              >
-                {chartOpen ? 'Hide days' : 'Sessions by day'}
-              </Btn>
-            )}
-          </div>
-        )}
-        {overview && chartOpen && daily && daily.length > 0 && (
-          <figure className="m-0 rounded-card border border-line bg-raised p-4">
-            <figcaption className="mb-3 text-[14px] font-semibold leading-5 tracking-[-0.14px] text-ink">
-              Finished sessions by day
-            </figcaption>
-            <DayChart daily={padDays(daily, since, Date.now())} />
-          </figure>
-        )}
-      </section>
-
       <Panel noPad style={sectionStyle}>
-        <StatusTabs
+        <CountTabs
           label="Status"
           value={chip}
           onChange={setChip}
-          options={[
-            ['', 'All builds'],
-            ['running', 'Running'],
-            ['failed', 'Failed'],
-            ['passed', 'Passed'],
-            ['other', 'No verdict'],
-          ]}
-          counts={counts}
+          options={tabs}
+          controls="builds-list"
+          trailing={
+            <>
+              <PassRateLine
+                summary={overview}
+                periodWords={periodWords}
+                noun="of sessions passed"
+              />
+              {hasDays && (
+                <ChartToggle open={chartOpen} onToggle={setChartOpen} label="Sessions by day" />
+              )}
+            </>
+          }
         />
+        {chartOpen && overview && hasDays && <DaysPanel summary={overview} since={since} />}
         <div className="flex flex-wrap items-center gap-2 border-b border-line p-3">
           <Input
             icon={<IconSearch size={14} />}
@@ -1504,135 +1425,141 @@ function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
             style={{ flex: '1 1 140px', minWidth: 120, maxWidth: 320 }}
           />
         </div>
-        {error && <LoadError error={error} />}
-        {!builds && !error && (
-          <div aria-busy="true" className="flex flex-col gap-3 p-4">
-            {[0, 1, 2].map((i) => (
-              <Skeleton key={i} height={20} />
-            ))}
-          </div>
-        )}
-        {builds && rows.length === 0 && (
-          <EmptyState
-            icon={IconBuilds}
-            title={builds.length === 0 ? 'No builds' : 'No builds match'}
-            note={
-              builds.length === 0
-                ? "A session joins a build when it sets the capability xenon:build (or the plugin's xe:build). Change the period to see older builds."
-                : 'Try another status, widen the period, or clear the search.'
-            }
-          />
-        )}
-        {rows.length > 0 && (
-          <div style={{ overflowX: 'auto' }}>
-            {/* A phone shows the build, its status and its results; the rest joins as the panel widens. */}
-            <table className="ds-table">
-              <thead>
-                <tr>
-                  <th scope="col">Build</th>
-                  <th scope="col">Status</th>
-                  <th scope="col">Sessions</th>
-                  <th scope="col" className="num hidden md:table-cell">
-                    Pass rate
-                  </th>
-                  <th scope="col" className="num hidden md:table-cell">
-                    Duration
-                  </th>
-                  <th scope="col" className="hidden lg:table-cell">
-                    Last activity
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((b) => {
-                  const r = rate(b.passed, b.failed);
-                  return (
-                    <tr
-                      key={buildKey(b)}
-                      onClick={() => onOpen(b.name)}
-                      style={{ cursor: 'pointer' }}
-                    >
-                      <td>
-                        <button
-                          type="button"
-                          className="primary max-w-[180px] sm:max-w-[280px]"
-                          title={b.name}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onOpen(b.name);
-                          }}
-                          style={{
-                            ...truncate,
-                            display: 'block',
-                            background: 'none',
-                            border: 0,
-                            padding: 0,
-                            font: 'inherit',
-                            cursor: 'pointer',
-                            color: 'var(--text-primary)',
-                            textAlign: 'left',
-                          }}
+        <div id="builds-list">
+          {error && <LoadError error={error} />}
+          {!builds && !error && (
+            <div aria-busy="true" className="flex flex-col gap-3 p-4">
+              {[0, 1, 2].map((i) => (
+                <Skeleton key={i} height={20} />
+              ))}
+            </div>
+          )}
+          {builds && rows.length === 0 && (
+            <EmptyState
+              icon={IconBuilds}
+              title={builds.length === 0 ? 'No builds' : 'No builds match'}
+              note={
+                builds.length === 0
+                  ? "A session joins a build when it sets the capability xenon:build (or the plugin's xe:build). Change the period to see older builds."
+                  : 'Try another status, widen the period, or clear the search.'
+              }
+            />
+          )}
+          {rows.length > 0 && (
+            <div style={{ overflowX: 'auto' }}>
+              {/* A phone shows the build, its status and its results; the rest joins as the panel widens. */}
+              <table className="ds-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Build</th>
+                    <th scope="col">Status</th>
+                    <th scope="col">Sessions</th>
+                    <th scope="col" className="num hidden md:table-cell">
+                      Pass rate
+                    </th>
+                    <th scope="col" className="num hidden md:table-cell">
+                      Duration
+                    </th>
+                    <th scope="col" className="hidden lg:table-cell">
+                      Last activity
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((b) => {
+                    const r = rate(b.passed, b.failed);
+                    return (
+                      <tr
+                        key={buildKey(b)}
+                        data-tone={BUILD_TONE[b.status].tone}
+                        onClick={() => onOpen(b.name)}
+                        style={{ cursor: 'pointer' }}
+                      >
+                        <td>
+                          <button
+                            type="button"
+                            className="primary max-w-[180px] sm:max-w-[280px]"
+                            title={b.name}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpen(b.name);
+                            }}
+                            style={{
+                              ...truncate,
+                              display: 'block',
+                              background: 'none',
+                              border: 0,
+                              padding: 0,
+                              font: 'inherit',
+                              cursor: 'pointer',
+                              color: 'var(--text-primary)',
+                              textAlign: 'left',
+                            }}
+                          >
+                            {b.name}
+                          </button>
+                          <div
+                            className="text-xs leading-4 text-text-muted"
+                            title={new Date(b.startedAt).toLocaleString()}
+                          >
+                            Started {relTime(Date.parse(b.startedAt))}
+                          </div>
+                        </td>
+                        <td>
+                          <Status tone={BUILD_TONE[b.status].tone} size="sm">
+                            {BUILD_TONE[b.status].label}
+                          </Status>
+                        </td>
+                        <td>
+                          <div className="flex items-center gap-3">
+                            <ResultBar {...b} className="hidden h-1.5 w-28 sm:flex" />
+                            <span className="tabnum whitespace-nowrap text-xs text-text-muted">
+                              <span className="text-text-secondary">{b.passed}</span>/{b.total}
+                              {b.failed > 0 && (
+                                <span
+                                  className="ml-1.5"
+                                  style={{ color: 'var(--state-error-text)' }}
+                                >
+                                  {b.failed} failed
+                                </span>
+                              )}
+                            </span>
+                          </div>
+                        </td>
+                        <td
+                          className="num tabnum hidden md:table-cell"
+                          style={
+                            r !== null && r < 90 ? { color: 'var(--state-error-text)' } : undefined
+                          }
                         >
-                          {b.name}
-                        </button>
-                        <div
-                          className="text-xs leading-4 text-text-muted"
-                          title={new Date(b.startedAt).toLocaleString()}
+                          {r === null ? '—' : `${r}%`}
+                        </td>
+                        <td
+                          className="num tabnum hidden md:table-cell"
+                          title="From the first session's start to the latest activity"
                         >
-                          Started {relTime(Date.parse(b.startedAt))}
-                        </div>
-                      </td>
-                      <td>
-                        <Status tone={BUILD_TONE[b.status].tone} size="sm">
-                          {BUILD_TONE[b.status].label}
-                        </Status>
-                      </td>
-                      <td>
-                        <div className="flex items-center gap-3">
-                          <ResultBar {...b} className="hidden h-1.5 w-28 sm:flex" />
-                          <span className="tabnum whitespace-nowrap text-xs text-text-muted">
-                            <span className="text-text-secondary">{b.passed}</span>/{b.total}
-                            {b.failed > 0 && (
-                              <span className="ml-1.5" style={{ color: 'var(--state-error-text)' }}>
-                                {b.failed} failed
-                              </span>
-                            )}
-                          </span>
-                        </div>
-                      </td>
-                      <td
-                        className="num tabnum hidden md:table-cell"
-                        style={
-                          r !== null && r < 90 ? { color: 'var(--state-error-text)' } : undefined
-                        }
-                      >
-                        {r === null ? '—' : `${r}%`}
-                      </td>
-                      <td
-                        className="num tabnum hidden md:table-cell"
-                        title="From the first session's start to the latest activity"
-                      >
-                        {formatDur(Math.max(0, spanOf(b)))}
-                      </td>
-                      <td
-                        className="tabnum hidden lg:table-cell"
-                        title={new Date(b.lastActivityAt).toLocaleString()}
-                      >
-                        {relTime(Date.parse(b.lastActivityAt))}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-        {builds && builds.length > 0 && (
-          <div className="border-t border-line px-4 py-2.5 text-xs leading-4 text-text-muted">
-            Showing <span className="font-medium text-text-secondary">{rows.length}</span> of{' '}
-            {builds.length} builds
-          </div>
-        )}
+                          {formatDur(Math.max(0, spanOf(b)))}
+                        </td>
+                        <td
+                          className="tabnum hidden lg:table-cell"
+                          title={new Date(b.lastActivityAt).toLocaleString()}
+                        >
+                          {relTime(Date.parse(b.lastActivityAt))}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {builds && builds.length > 0 && (
+            <div className="border-t border-line px-4 py-2.5 text-xs leading-4 text-text-muted">
+              Showing <span className="font-medium text-text-secondary">{rows.length}</span> of{' '}
+              {builds.length} builds
+            </div>
+          )}
+        </div>
       </Panel>
     </Page>
   );
@@ -1908,15 +1835,14 @@ function BuildView({
           style={{ ...sectionStyle, minWidth: 0 }}
         >
           {tests && (
-            <StatusTabs
+            <CountTabs
               label="Tests or sessions"
               value={tab}
               onChange={(v) => setTab(v as BuildTab)}
               options={[
-                ['tests', 'Tests'],
-                ['sessions', 'Sessions'],
+                { key: 'tests', label: 'Tests', count: tests.total },
+                { key: 'sessions', label: 'Sessions', count: build.total },
               ]}
-              counts={{ tests: tests.total, sessions: build.total }}
             />
           )}
           {/* Both stay mounted: an opened test, a filter and a scrolled list survive a look at the other. */}

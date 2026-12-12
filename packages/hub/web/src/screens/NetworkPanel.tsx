@@ -6,7 +6,16 @@
 // `devices:control` sees the section, as only they may read a capture.
 
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
-import { Btn, FieldError, IconDownload, Input, IconSearch, Status, Toggle } from '../primitives';
+import {
+  Btn,
+  EmptyState,
+  FieldError,
+  IconDownload,
+  Input,
+  IconSearch,
+  Status,
+  Toggle,
+} from '../primitives';
 import type { StateTone } from '../primitives';
 import {
   artifactDownloadUrl,
@@ -275,13 +284,18 @@ export function NetworkPanel({ sessionId, running }: { sessionId: string; runnin
   if (!capture && live !== 'unsupported' && current === null) {
     return (
       <section aria-label="Network traffic">
-        {sectionHead(
-          'Network traffic',
-          running
-            ? 'No traffic captured yet.'
-            : 'This session captured none. Start a session with xenon:networkCapture to record it.',
-        )}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>{caButton}</div>
+        {sectionHead('Network traffic')}
+        <EmptyState
+          compact
+          title={running ? 'No traffic captured yet' : 'No traffic captured'}
+          note={
+            <>
+              Only a session started with <span className="mono">xenon:networkCapture</span> records
+              its requests. To read HTTPS from a debug build, have it trust the capture CA.
+            </>
+          }
+          action={caButton}
+        />
       </section>
     );
   }

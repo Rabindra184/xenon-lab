@@ -168,6 +168,13 @@ export function TestsList({ build, onOpenSession }: { build: string; onOpenSessi
   );
 }
 
+/** The edge of a test's row: its most pressing variant (failed before running before passed). */
+const EDGE_ORDER = ['error', 'busy', 'warn', 'held', 'ok'] as const;
+function rowTone(row: TestRow): string | undefined {
+  const tones = new Set<string>(row.variants.map((v) => verdictOf(v.status).tone));
+  return EDGE_ORDER.find((t) => tones.has(t));
+}
+
 function Verdict({ status }: { status: string }) {
   const v = verdictOf(status);
   return (
@@ -219,7 +226,7 @@ function TestItem({
   const regionId = useId();
   const words = testWords(row);
   return (
-    <li className="min-w-0 border-b border-line last:border-b-0">
+    <li className="ds-edge min-w-0 border-b border-line last:border-b-0" data-tone={rowTone(row)}>
       <button
         type="button"
         aria-expanded={open}

@@ -284,6 +284,11 @@ textarea::placeholder {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
+/* A tab sits in a strip that scrolls sideways, which would clip an outer ring to two side bars:
+   its ring is drawn inside it. */
+[role='tab']:focus-visible {
+  outline-offset: -2px;
+}
 
 @media (prefers-reduced-motion: reduce) {
   *,
@@ -353,6 +358,49 @@ textarea::placeholder {
 }
 .ds-table tbody tr:hover td {
   background: var(--surface-inset);
+}
+/* Result edge (docs/spec/design-system.md, Status): a row with an outcome (a session, a build, a
+   test) carries data-tone, drawn as a 3px bar down its left edge: a table row (.ds-table) or any
+   other row given .ds-edge. An inset shadow, not a border: collapsed borders would shift the
+   columns, and the shadow sits above the hover fill. The status word stays in the row; the edge is
+   the cue seen from across the room. "off" (ended, no verdict) has no edge. */
+:where(.ds-table tr, .ds-edge)[data-tone='ok'] {
+  --row-edge: var(--state-ok);
+}
+:where(.ds-table tr, .ds-edge)[data-tone='busy'] {
+  --row-edge: var(--state-busy);
+}
+:where(.ds-table tr, .ds-edge)[data-tone='held'] {
+  --row-edge: var(--state-held);
+}
+:where(.ds-table tr, .ds-edge)[data-tone='warn'] {
+  --row-edge: var(--state-warn);
+}
+:where(.ds-table tr, .ds-edge)[data-tone='error'] {
+  --row-edge: var(--state-error);
+}
+.ds-table tr[data-tone] > td:first-child {
+  box-shadow: inset 3px 0 0 var(--row-edge, transparent);
+}
+/* A first column hidden on a phone (hidden sm:table-cell) would take the edge with it. */
+@media (max-width: 639px) {
+  .ds-table tr[data-tone] > td.hidden:first-child + td {
+    box-shadow: inset 3px 0 0 var(--row-edge, transparent);
+  }
+}
+/* Any other row: a pseudo-element above its children, so a full-width button's hover fill
+   does not paint over the edge. */
+.ds-edge {
+  position: relative;
+}
+.ds-edge[data-tone]::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: var(--row-edge, transparent);
+  pointer-events: none;
+  z-index: 1;
 }
 .ds-table .num {
   text-align: right;

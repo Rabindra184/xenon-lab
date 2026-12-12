@@ -250,6 +250,11 @@ export function SessionFailure({
                 style={{
                   margin: 0,
                   fontSize: 12,
+                  lineHeight: '18px',
+                  padding: '8px 10px',
+                  borderRadius: 6,
+                  background: 'var(--surface-inset)',
+                  color: 'var(--text-secondary)',
                   overflowWrap: 'anywhere',
                   whiteSpace: 'pre-wrap',
                 }}
@@ -306,10 +311,8 @@ export function SessionFailure({
           )}
           {data.diagnosis === 'off' && (
             <p style={{ margin: '4px 0 0', color: 'var(--text-muted)', fontSize: 12 }}>
-              AI analysis is off for this organisation. An organisation admin turns it on under AI
-              settings (Anthropic, OpenAI or compatible, Gemini or Ollama); it then sends each
-              failure&apos;s reason and command names, with secrets removed, and adds a likely cause
-              here.
+              No likely cause: AI analysis is off. An organisation admin can turn it on in AI
+              settings, which sends the failure&apos;s reason and command names, secrets removed.
             </p>
           )}
         </div>

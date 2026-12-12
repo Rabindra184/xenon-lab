@@ -8,6 +8,51 @@ import type {
   ChangeEventHandler,
 } from 'react';
 import { useEffect, useId, useRef, useState } from 'react';
+import {
+  Bandage,
+  Battery,
+  CalendarClock,
+  Camera,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
+  Clock,
+  Copy,
+  Download,
+  Ellipsis,
+  ExternalLink,
+  Hammer,
+  House,
+  LayoutGrid,
+  Link,
+  List,
+  ListChecks,
+  ListFilter,
+  Menu as MenuGlyph,
+  Package,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Pause,
+  Play,
+  Plus,
+  RefreshCw,
+  Search,
+  Server,
+  Settings,
+  Smartphone,
+  Sparkles,
+  Square,
+  Terminal,
+  Thermometer,
+  TriangleAlert,
+  Upload,
+  Video,
+  Webhook,
+  X,
+  Zap,
+} from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
 import type { FormEvent, RefObject } from 'react';
 import type { Platform as PlatformOS } from './types';
 
@@ -53,167 +98,64 @@ export const Icon = ({
   </svg>
 );
 
-export const IconHome = (p: IconProps) => <Icon {...p} d="M3 11 12 4l9 7M5 10v10h14V10" />;
-export const IconSessions = (p: IconProps) => (
-  <Icon {...p}>
-    <rect x="3" y="4" width="18" height="16" rx="2" />
-    <path d="M3 9h18M7 13h6M7 16h10" />
-  </Icon>
-);
-export const IconBuilds = (p: IconProps) => (
-  <Icon {...p} d="M4 7l8-4 8 4-8 4-8-4Zm0 5 8 4 8-4M4 17l8 4 8-4" />
-);
-export const IconDevices = (p: IconProps) => (
-  <Icon {...p}>
-    <rect x="6" y="2" width="12" height="20" rx="2" />
-    <path d="M10 18h4" />
-  </Icon>
-);
-export const IconNodes = (p: IconProps) => (
-  <Icon {...p}>
-    <rect x="3" y="3" width="8" height="8" rx="1" />
-    <rect x="13" y="3" width="8" height="8" rx="1" />
-    <rect x="3" y="13" width="8" height="8" rx="1" />
-    <rect x="13" y="13" width="8" height="8" rx="1" />
-  </Icon>
-);
-export const IconReserve = (p: IconProps) => (
-  <Icon {...p}>
-    <rect x="3" y="5" width="18" height="16" rx="2" />
-    <path d="M3 10h18M8 3v4M16 3v4M9 14l2 2 4-4" />
-  </Icon>
-);
-export const IconApps = (p: IconProps) => (
-  <Icon {...p}>
-    <rect x="3" y="3" width="7" height="7" rx="1" />
-    <rect x="14" y="3" width="7" height="7" rx="1" />
-    <rect x="3" y="14" width="7" height="7" rx="1" />
-    <rect x="14" y="14" width="7" height="7" rx="1" />
-  </Icon>
-);
-export const IconWebhooks = (p: IconProps) => (
-  <Icon
-    {...p}
-    d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07L12 5M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.47-1.47"
-  />
-);
-export const IconSettings = (p: IconProps) => (
-  <Icon {...p}>
-    <circle cx="12" cy="12" r="3" />
-    <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z" />
-  </Icon>
-);
+/**
+ * The dashboard's icons are Lucide's (one stroke family everywhere), wrapped so a screen asks
+ * for `IconDownload` and never picks its own size or stroke: 14px and a 1.75 stroke unless told.
+ */
+const lucide =
+  (Glyph: LucideIcon) =>
+  ({ size = 14, stroke = 1.75, style }: IconProps) => (
+    <Glyph
+      size={size}
+      strokeWidth={stroke}
+      aria-hidden="true"
+      focusable="false"
+      style={{ flex: 'none', ...style }}
+    />
+  );
 
-export const IconSearch = (p: IconProps) => (
-  <Icon {...p}>
-    <circle cx="11" cy="11" r="7" />
-    <path d="m21 21-4.3-4.3" />
-  </Icon>
-);
-export const IconFilter = (p: IconProps) => <Icon {...p} d="M3 5h18l-7 9v5l-4 2v-7L3 5Z" />;
-export const IconChevDown = (p: IconProps) => <Icon {...p} d="m6 9 6 6 6-6" />;
-export const IconChevRight = (p: IconProps) => <Icon {...p} d="m9 6 6 6-6 6" />;
-export const IconChevUp = (p: IconProps) => <Icon {...p} d="m6 15 6-6 6 6" />;
-export const IconX = (p: IconProps) => <Icon {...p} d="M18 6 6 18M6 6l12 12" />;
-export const IconPlus = (p: IconProps) => <Icon {...p} d="M12 5v14M5 12h14" />;
-export const IconCheck = (p: IconProps) => <Icon {...p} d="m5 12 5 5L20 7" />;
-export const IconAlert = (p: IconProps) => (
-  <Icon {...p}>
-    <path d="M12 9v4M12 17h.01" />
-    <path d="M10.3 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" />
-  </Icon>
-);
-export const IconPlay = (p: IconProps) => <Icon {...p} fill="currentColor" d="M6 4v16l14-8Z" />;
-export const IconPause = (p: IconProps) => (
-  <Icon {...p} fill="currentColor" stroke="none">
-    <rect x="6" y="5" width="4" height="14" rx="1" />
-    <rect x="14" y="5" width="4" height="14" rx="1" />
-  </Icon>
-);
-export const IconStop = (p: IconProps) => (
-  <Icon {...p} fill="currentColor" stroke="none">
-    <rect x="6" y="6" width="12" height="12" rx="1" />
-  </Icon>
-);
-export const IconDownload = (p: IconProps) => <Icon {...p} d="M12 3v12m0 0-4-4m4 4 4-4M4 21h16" />;
-export const IconUpload = (p: IconProps) => <Icon {...p} d="M12 21V9m0 0-4 4m4-4 4 4M4 3h16" />;
-export const IconCopy = (p: IconProps) => (
-  <Icon {...p}>
-    <rect x="8" y="8" width="12" height="12" rx="2" />
-    <path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3" />
-  </Icon>
-);
-export const IconMore = (p: IconProps) => (
-  <Icon {...p} fill="currentColor" stroke="none">
-    <circle cx="5" cy="12" r="1.5" />
-    <circle cx="12" cy="12" r="1.5" />
-    <circle cx="19" cy="12" r="1.5" />
-  </Icon>
-);
-export const IconSpark = (p: IconProps) => <Icon {...p} d="M3 17l5-8 4 5 4-10 5 11" />;
-export const IconBolt = (p: IconProps) => (
-  <Icon {...p} fill="currentColor" stroke="none" d="M13 2 3 14h8l-2 8 10-12h-8l2-8Z" />
-);
-export const IconHeal = (p: IconProps) => (
-  <Icon {...p}>
-    <path d="M9 11v6m0-6h6m-6 0H3m6 0 V5a3 3 0 0 1 6 0v6" />
-    <path d="M21 15h-6m0 0v6" />
-  </Icon>
-);
-export const IconVideo = (p: IconProps) => (
-  <Icon {...p}>
-    <rect x="2" y="6" width="14" height="12" rx="2" />
-    <path d="m22 8-6 4 6 4V8Z" />
-  </Icon>
-);
-export const IconCamera = (p: IconProps) => (
-  <Icon {...p}>
-    <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3Z" />
-    <circle cx="12" cy="13" r="3" />
-  </Icon>
-);
-export const IconClock = (p: IconProps) => (
-  <Icon {...p}>
-    <circle cx="12" cy="12" r="9" />
-    <path d="M12 7v5l3 2" />
-  </Icon>
-);
-export const IconLink = (p: IconProps) => (
-  <Icon
-    {...p}
-    d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07L12 5M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.47-1.47"
-  />
-);
-export const IconBattery = (p: IconProps) => (
-  <Icon {...p}>
-    <rect x="2" y="7" width="18" height="10" rx="2" />
-    <path d="M22 11v2" />
-  </Icon>
-);
-export const IconThermal = (p: IconProps) => (
-  <Icon {...p} d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4 4 0 1 0 5 0Z" />
-);
-export const IconMenu = (p: IconProps) => <Icon {...p} d="M4 6h16M4 12h16M4 18h16" />;
-export const IconCollapse = (p: IconProps) => <Icon {...p} d="M9 6l-6 6 6 6M21 6v12" />;
-export const IconExpand = (p: IconProps) => <Icon {...p} d="M15 6l6 6-6 6M3 6v12" />;
-export const IconTerm = (p: IconProps) => <Icon {...p} d="m4 7 4 5-4 5M12 17h8" />;
-export const IconGrid = (p: IconProps) => (
-  <Icon {...p}>
-    <rect x="3" y="3" width="7" height="7" />
-    <rect x="14" y="3" width="7" height="7" />
-    <rect x="3" y="14" width="7" height="7" />
-    <rect x="14" y="14" width="7" height="7" />
-  </Icon>
-);
-export const IconList = (p: IconProps) => (
-  <Icon {...p} d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" />
-);
-export const IconRefresh = (p: IconProps) => (
-  <Icon {...p} d="M3 12a9 9 0 0 1 15-6.7L21 8M21 3v5h-5M21 12a9 9 0 0 1-15 6.7L3 16M3 21v-5h5" />
-);
-export const IconExternal = (p: IconProps) => (
-  <Icon {...p} d="M15 3h6v6M10 14 21 3M21 14v7H3V3h7" />
-);
+export const IconHome = lucide(House);
+export const IconSessions = lucide(ListChecks);
+export const IconBuilds = lucide(Hammer);
+export const IconDevices = lucide(Smartphone);
+export const IconNodes = lucide(Server);
+export const IconReserve = lucide(CalendarClock);
+export const IconApps = lucide(Package);
+export const IconWebhooks = lucide(Webhook);
+export const IconSettings = lucide(Settings);
+export const IconSearch = lucide(Search);
+export const IconFilter = lucide(ListFilter);
+export const IconChevDown = lucide(ChevronDown);
+export const IconChevRight = lucide(ChevronRight);
+export const IconChevUp = lucide(ChevronUp);
+export const IconX = lucide(X);
+export const IconPlus = lucide(Plus);
+export const IconCheck = lucide(Check);
+export const IconAlert = lucide(TriangleAlert);
+export const IconPlay = lucide(Play);
+export const IconPause = lucide(Pause);
+export const IconStop = lucide(Square);
+export const IconDownload = lucide(Download);
+export const IconUpload = lucide(Upload);
+export const IconCopy = lucide(Copy);
+export const IconMore = lucide(Ellipsis);
+export const IconSpark = lucide(Sparkles);
+export const IconBolt = lucide(Zap);
+export const IconHeal = lucide(Bandage);
+export const IconVideo = lucide(Video);
+export const IconCamera = lucide(Camera);
+export const IconClock = lucide(Clock);
+export const IconLink = lucide(Link);
+export const IconBattery = lucide(Battery);
+export const IconThermal = lucide(Thermometer);
+export const IconMenu = lucide(MenuGlyph);
+export const IconCollapse = lucide(PanelLeftClose);
+export const IconExpand = lucide(PanelLeftOpen);
+export const IconTerm = lucide(Terminal);
+export const IconGrid = lucide(LayoutGrid);
+export const IconList = lucide(List);
+export const IconRefresh = lucide(RefreshCw);
+export const IconExternal = lucide(ExternalLink);
 
 // Platform glyphs — our own stylized marks (not real trademark logos)
 interface PlatformGlyphProps {
@@ -376,6 +318,96 @@ export const CountChips = ({
     })}
   </div>
 );
+
+/**
+ * A list's counts that are also its filters (docs/spec/design-system.md, Layout): each tab is
+ * a number at heading size over its word, so the figures and the tabs are one row and nothing is
+ * shown twice. Arrow keys move between tabs; only the chosen one is a tab stop. `trailing` sits at
+ * the row's end (a pass rate, a disclosure button) and wraps under the tabs on a phone.
+ */
+export const CountTabs = ({
+  label,
+  value,
+  onChange,
+  options,
+  controls,
+  trailing,
+}: {
+  label: string;
+  value: string;
+  onChange: (key: string) => void;
+  options: CountChip[];
+  /** The id of what the tabs filter, for `aria-controls`. */
+  controls?: string;
+  trailing?: ReactNode;
+}) => {
+  const refs = useRef<(HTMLButtonElement | null)[]>([]);
+  const move = (from: number, step: number) => {
+    const next = (from + step + options.length) % options.length;
+    onChange(options[next].key);
+    refs.current[next]?.focus();
+  };
+  return (
+    <div className="flex flex-wrap items-end justify-between gap-x-6 border-b border-line">
+      <div role="tablist" aria-label={label} className="flex min-w-0 gap-1 overflow-x-auto px-2">
+        {options.map((o, i) => {
+          const on = value === o.key;
+          return (
+            <button
+              key={o.key || 'all'}
+              ref={(el) => {
+                refs.current[i] = el;
+              }}
+              type="button"
+              role="tab"
+              aria-selected={on}
+              aria-label={
+                o.count !== undefined ? `${o.label}, ${o.count.toLocaleString()}` : o.label
+              }
+              aria-controls={controls}
+              tabIndex={on ? 0 : -1}
+              onClick={() => onChange(o.key)}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowRight') move(i, 1);
+                else if (e.key === 'ArrowLeft') move(i, -1);
+                else if (e.key === 'Home') move(0, 0);
+                else if (e.key === 'End') move(options.length - 1, 0);
+                else return;
+                e.preventDefault();
+              }}
+              className={`group relative flex-none flex flex-col items-start px-3 pt-3 pb-2.5 text-left transition-colors duration-150 ease-out ${
+                on ? 'text-ink' : 'text-text-muted hover:text-ink'
+              }`}
+            >
+              {/* Held at its width while unknown, so the row does not jump when counts arrive. */}
+              <span
+                className={`tabnum text-[20px] font-semibold leading-7 tracking-[-0.4px] ${
+                  on ? 'text-ink' : 'text-text-secondary group-hover:text-ink'
+                }`}
+              >
+                {o.count !== undefined ? (
+                  o.count.toLocaleString()
+                ) : (
+                  <span className="skeleton align-middle" style={{ width: 28, height: 20 }} />
+                )}
+              </span>
+              <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-[13px] leading-5 font-medium">
+                {o.tone && <StatusDot color={STATE_COLOR[o.tone]} size={6} />}
+                {o.label}
+              </span>
+              {on && <span className="absolute inset-x-2 bottom-0 h-0.5 bg-ink" />}
+            </button>
+          );
+        })}
+      </div>
+      {trailing && (
+        <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2 px-4 pb-3 pt-2">
+          {trailing}
+        </div>
+      )}
+    </div>
+  );
+};
 
 export interface StatusDotProps {
   color?: string;
@@ -767,11 +799,14 @@ export const Sparkline = ({
   if (!data || data.length === 0) return null;
   const min = Math.min(...data),
     max = Math.max(...data);
-  const range = max - min || 1;
-  const step = w / (data.length - 1 || 1);
-  const pts: [number, number][] = data.map((d, i) => [
+  const range = max - min;
+  // One sample (a single point draws nothing) or a value that never moved is a level line: on
+  // the floor when it is zero, else through the middle, so a steady 2 GB never reads as none.
+  const series = data.length === 1 ? [data[0], data[0]] : data;
+  const step = w / (series.length - 1);
+  const pts: [number, number][] = series.map((d, i) => [
     i * step,
-    h - ((d - min) / range) * (h - 4) - 2,
+    range === 0 ? (max === 0 ? h - 2 : h / 2) : h - ((d - min) / range) * (h - 4) - 2,
   ]);
   const path = pts
     .map((p, i) => `${i === 0 ? 'M' : 'L'}${p[0].toFixed(1)},${p[1].toFixed(1)}`)
@@ -912,7 +947,7 @@ export const Toggle = ({ checked, onChange, label, disabled, title }: ToggleProp
 export interface EmptyStateProps {
   icon?: ComponentType<{ size?: number }>;
   title: string;
-  note?: string;
+  note?: ReactNode;
   action?: ReactNode;
   compact?: boolean;
   /**
