@@ -1,11 +1,24 @@
 // A session's recording with its marks and bookmarks (docs/adr/0037). Every time is on the Hub's
 // clock: a part starts at its first frame, so the moment on screen is the part's start plus the
-// player's position. Marks are drawn over the picture; "Download with marks" asks the Hub for a
-// copy with them burned in (ADR-0048).
+// player's position. Marks are drawn over the picture; "Burn marks into a copy" asks the Hub for a
+// copy with them burned in (ADR-0048). The controls drive the real <video> element; the list
+// beside it joins the Hub's marks and bookmarks with the timeline's steps and failing command.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { PointerEvent as ReactPointerEvent } from 'react';
-import { Btn, FieldError, IconDownload, Skeleton } from '../primitives';
+import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
+import {
+  Btn,
+  FieldError,
+  IconDownload,
+  IconMaximize,
+  IconMinimize,
+  IconPause,
+  IconPlay,
+  IconVideo,
+  Segmented,
+  Skeleton,
+  StatusDot,
+} from '../primitives';
 import {
   addRecordingBookmark,
   addRecordingMark,
@@ -14,10 +27,17 @@ import {
   downloadBurnedRecording,
   downloadProofBundle,
   fetchSessionRecording,
+  fetchSessionTimeline,
   removeRecordingItem,
 } from '../api';
-import type { RecordingMark, RecordingView, V1Session } from '../types';
-import { formatSize } from './SessionEvidence';
+import type {
+  RecordingBookmark,
+  RecordingMark,
+  RecordingView,
+  TimelineEntry,
+  V1Session,
+} from '../types';
+import { CARD, formatSize, sectionHead } from './SessionEvidence';
 import { SideBySide } from './SideBySide';
 import { failureWords } from '../manualSessionModel';
 import { partAt } from '../timelineModel';
@@ -92,6 +112,27 @@ export function Shape({ mark, w, h }: { mark: RecordingMark; w: number; h: numbe
   }
 }
 
+const SPEEDS = [0.5, 1, 1.5, 2] as const;
+
+const MARK_WORDS: Record<RecordingMark['shape'], string> = {
+  rect: 'Box',
+  circle: 'Circle',
+  arrow: 'Arrow',
+  freehand: 'Drawing',
+  text: 'Text',
+};
+
+/** One row of "Marks and bookmarks": a moment on the Hub's clock and what happened there. */
+type Moment =
+  | { kind: 'failed'; key: string; at: string; entry: TimelineEntry }
+  | { kind: 'step'; key: string; at: string; entry: TimelineEntry }
+  | { kind: 'bookmark'; key: string; at: string; bookmark: RecordingBookmark }
+  | { kind: 'mark'; key: string; at: string; mark: RecordingMark };
+
+/** Keys the player answers are left to these: typing, choosing, and the scrubber's own arrows. */
+const typingIn = (el: HTMLElement) =>
+  !!el.closest('input:not([type="range"]), textarea, select, [contenteditable="true"]');
+
 export function Player({
   session,
   startAt,
@@ -101,12 +142,18 @@ export function Player({
   startAt?: string | null;
 }) {
   const [view, setView] = useState<RecordingView | null>(null);
+  const [entries, setEntries] = useState<TimelineEntry[]>([]);
   const [part, setPart] = useState(0);
   const [src, setSrc] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [position, setPosition] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [rate, setRate] = useState(1);
+  const [full, setFull] = useState(false);
   const [tool, setTool] = useState<Tool>('none');
+  // A mark's colour is the mark's own data, sent to the Hub and burned into copies; not chrome.
   const [color, setColor] = useState('#ff3333');
   const [draft, setDraft] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(
     null,
@@ -116,6 +163,8 @@ export function Player({
   const [sideBySide, setSideBySide] = useState(false);
   const [, setLayout] = useState(0);
   const video = useRef<HTMLVideoElement>(null);
+  const stage = useRef<HTMLDivElement>(null);
+  const bookmarkInput = useRef<HTMLInputElement>(null);
   const resumeAt = useRef(0);
   const resumePlaying = useRef(false);
   const renewed = useRef(0);
@@ -136,11 +185,25 @@ export function Player({
     void load();
   }, [load, session.status]);
 
+  // Steps and the failing command, for the list and the scrubber. A session without a timeline
+  // (take control) has none, which is not an error here.
+  useEffect(() => {
+    let live = true;
+    fetchSessionTimeline(session.id)
+      .then((list) => live && setEntries(list))
+      .catch(() => live && setEntries([]));
+    return () => {
+      live = false;
+    };
+  }, [session.id, session.status]);
+
   const file = view?.parts[part] ?? null;
   useEffect(() => {
     if (!file) return;
     let live = true;
     setSrc(null);
+    setDuration(0);
+    setPlaying(false);
     resumeAt.current = seekTo.current ?? 0;
     seekTo.current = null;
     artifactDownloadUrl(file.artifactId)
@@ -173,11 +236,25 @@ export function Player({
     }
   }, [view, startAt]);
 
+  // The marks are drawn over the picture's box, so redraw whenever the video's box changes: the
+  // window, the panel's width, the list moving beside or under the player, full screen.
   useEffect(() => {
-    const onResize = () => setLayout((n) => n + 1);
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
+    const bump = () => setLayout((n) => n + 1);
+    window.addEventListener('resize', bump);
+    const onFull = () => {
+      setFull(!!stage.current && document.fullscreenElement === stage.current);
+      bump();
+    };
+    document.addEventListener('fullscreenchange', onFull);
+    const v = video.current;
+    const observer = v && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(bump) : null;
+    if (v) observer?.observe(v);
+    return () => {
+      window.removeEventListener('resize', bump);
+      document.removeEventListener('fullscreenchange', onFull);
+      observer?.disconnect();
+    };
+  }, [src]);
 
   // The link to storage is short-lived: on a failure get a new one and carry on from there.
   const onVideoError = () => {
@@ -207,6 +284,47 @@ export function Player({
     [view?.marks, now],
   );
 
+  // The panel's rule for the failure: the first command answered 400 or more, and only when the
+  // session failed (a passing test may wait through a few `no such element` finds). A manual
+  // session's lapsed lease is not a test failure.
+  const failedEntry =
+    session.status === 'failed' && session.origin !== 'manual'
+      ? entries.find((e) => e.kind === 'command' && (e.status ?? 0) >= 400)
+      : undefined;
+  const moments = useMemo<Moment[]>(() => {
+    if (!view) return [];
+    // `xenon: bookmark` also writes a step; its bookmark row says the same.
+    const bookmarked = new Set(view.bookmarks.map((b) => `bookmark: ${b.label.trim()}`));
+    const list: Moment[] = [
+      ...entries
+        .filter((e) => e.kind === 'step' && !bookmarked.has(e.name))
+        .map((e): Moment => ({ kind: 'step', key: `s${e.id}`, at: e.at, entry: e })),
+      ...view.bookmarks.map(
+        (b): Moment => ({ kind: 'bookmark', key: `b${b.id}`, at: b.at, bookmark: b }),
+      ),
+      ...view.marks.map((m): Moment => ({ kind: 'mark', key: `m${m.id}`, at: m.at, mark: m })),
+    ];
+    if (failedEntry) {
+      list.push({
+        kind: 'failed',
+        key: `f${failedEntry.id}`,
+        at: failedEntry.at,
+        entry: failedEntry,
+      });
+    }
+    return list.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  }, [view, entries, failedEntry]);
+
+  /** Where a moment falls on this part's scrubber, as a percentage, or null when it is not on it. */
+  const onScrubber = (at: string): number | null => {
+    if (!view || !(duration > 0) || !Number.isFinite(duration)) return null;
+    const first = view.parts[0];
+    if (!first || Date.parse(at) < Date.parse(first.startedAt)) return null;
+    const target = partAt(view.parts, at);
+    if (!target || target.index !== part || target.offset > duration) return null;
+    return (target.offset / duration) * 100;
+  };
+
   /** Seek to a moment on the Hub's clock, switching part if another one shows it. */
   const seek = (at: string) => {
     if (!view) return;
@@ -219,6 +337,43 @@ export function Player({
     } else {
       seekTo.current = offset;
       setPart(index);
+    }
+  };
+
+  const togglePlay = () => {
+    const v = video.current;
+    if (!v) return;
+    if (v.paused || v.ended) void v.play().catch(() => undefined);
+    else v.pause();
+  };
+  const canFull = typeof document !== 'undefined' && !!document.fullscreenEnabled;
+  const toggleFull = () => {
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+    else void stage.current?.requestFullscreen().catch(() => undefined);
+  };
+  const onKey = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement;
+    if (e.metaKey || e.ctrlKey || e.altKey || typingIn(target)) return;
+    const v = video.current;
+    if (!v) return;
+    const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    if (key === ' ' || key === 'k') {
+      // A focused button answers Space itself.
+      if (key === ' ' && target.closest('button')) return;
+      e.preventDefault();
+      togglePlay();
+    } else if (key === 'b') {
+      e.preventDefault();
+      v.pause();
+      bookmarkInput.current?.focus();
+    } else if (key === 'f' && canFull) {
+      e.preventDefault();
+      toggleFull();
+    } else if (key === 'ArrowLeft' || key === 'ArrowRight') {
+      e.preventDefault();
+      const step = key === 'ArrowLeft' ? -5 : 5;
+      v.currentTime = Math.max(0, Math.min(v.duration || Infinity, v.currentTime + step));
+      setPosition(v.currentTime);
     }
   };
 
@@ -289,12 +444,7 @@ export function Player({
           color,
           text: null,
           createdBy: { type: '', id: '' },
-          geometry:
-            tool === 'rect'
-              ? { x: draft.x0, y: draft.y0, w: draft.x1 - draft.x0, h: draft.y1 - draft.y0 }
-              : tool === 'circle'
-                ? { x: draft.x0, y: draft.y0, w: draft.x1 - draft.x0, h: draft.y1 - draft.y0 }
-                : { x: draft.x0, y: draft.y0, w: draft.x1 - draft.x0, h: draft.y1 - draft.y0 },
+          geometry: { x: draft.x0, y: draft.y0, w: draft.x1 - draft.x0, h: draft.y1 - draft.y0 },
         }
       : null;
 
@@ -310,274 +460,466 @@ export function Player({
     return `${view.parts.length > 1 ? `part ${index + 1} · ` : ''}${clock(offset)}`;
   };
 
-  if (failure) return <FieldError>{failure}</FieldError>;
-  if (!view) return <Skeleton height={20} />;
+  if (failure) {
+    return (
+      <>
+        {sectionHead('Recording')}
+        <FieldError>{failure}</FieldError>
+      </>
+    );
+  }
+  if (!view) {
+    return (
+      <>
+        {sectionHead('Recording')}
+        <Skeleton height={240} />
+      </>
+    );
+  }
   if (sideBySide && view.groupId) {
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-        <div style={{ alignSelf: 'flex-start' }}>
-          <Btn variant="outline" size="sm" onClick={() => setSideBySide(false)}>
+      <>
+        {sectionHead(
+          'Recording',
+          `Side by side with the group${view.role ? `, this phone is ${view.role}` : ''}`,
+          <Btn variant="secondary" size="sm" onClick={() => setSideBySide(false)}>
             This phone only
-          </Btn>
+          </Btn>,
+        )}
+        <div className={`${CARD} p-4`}>
+          <SideBySide groupId={view.groupId} />
         </div>
-        <SideBySide groupId={view.groupId} />
-      </div>
+      </>
     );
   }
+  const groupButton = view.groupId ? (
+    <Btn variant="secondary" size="sm" onClick={() => setSideBySide(true)}>
+      Side by side with the group{view.role ? ` (this is ${view.role})` : ''}
+    </Btn>
+  ) : null;
   if (view.parts.length === 0) {
     return (
-      <p style={{ margin: 0, color: 'var(--text-secondary)' }}>
-        {session.status === 'running'
-          ? 'The recording is stored when the session ends.'
-          : 'No recording has arrived for this session. It is uploaded shortly after the session ends; a session with nothing on screen leaves none.'}
-      </p>
+      <>
+        {sectionHead('Recording', undefined, groupButton)}
+        <div className={`${CARD} px-4 py-3`}>
+          <p className="m-0 text-sm leading-5 text-text-secondary">
+            {session.status === 'running'
+              ? 'The recording is stored when the session ends.'
+              : 'No recording has arrived for this session. It is uploaded shortly after the session ends; a session with nothing on screen leaves none.'}
+          </p>
+        </div>
+      </>
     );
   }
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      {view.groupId && (
-        <div style={{ alignSelf: 'flex-start' }}>
-          <Btn variant="outline" size="sm" onClick={() => setSideBySide(true)}>
-            Side by side with the group{view.role ? ` (this is ${view.role})` : ''}
-          </Btn>
-        </div>
-      )}
-      {view.parts.length > 1 && (
-        <div role="group" aria-label="Parts" style={{ display: 'flex', gap: 8 }}>
-          {view.parts.map((p, i) => (
-            <Btn
-              key={p.artifactId}
-              variant="outline"
-              active={i === part}
-              size="sm"
-              onClick={() => setPart(i)}
-            >
-              Part {i + 1}
-            </Btn>
-          ))}
-        </div>
-      )}
-      <div
-        role="group"
-        aria-label="Marks"
-        style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}
-      >
-        {TOOLS.map((t) => (
-          <Btn
-            key={t.tool}
-            variant="outline"
-            size="sm"
-            active={tool === t.tool}
-            onClick={() => setTool(t.tool)}
-          >
-            {t.label}
-          </Btn>
-        ))}
-        <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
-          Colour
-          <input
-            type="color"
-            value={color}
-            onChange={(e) => setColor(e.target.value)}
-            aria-label="Mark colour"
-          />
-        </label>
-        <Btn
-          variant="outline"
-          size="sm"
-          disabled={busy || showing.length === 0}
-          onClick={() => act(() => clearRecordingMarks(session.id, new Date(now).toISOString()))}
-        >
-          Clear marks here
-        </Btn>
-        <span className="tabnum" style={{ color: 'var(--text-muted)', fontSize: 12 }}>
-          {showing.length} showing · {view.marks.length} in all
-        </span>
-      </div>
-      {src ? (
-        <div style={{ position: 'relative', alignSelf: 'flex-start', maxWidth: '100%' }}>
-          <video
-            ref={video}
-            key={file?.artifactId}
-            src={src}
-            controls={tool === 'none'}
-            playsInline
-            preload="metadata"
-            aria-label={`Recording of ${session.name ?? session.id}`}
-            onLoadedMetadata={(e) => {
-              if (resumeAt.current > 0) e.currentTarget.currentTime = resumeAt.current;
-              if (resumePlaying.current) void e.currentTarget.play().catch(() => undefined);
-              resumePlaying.current = false;
-              setLayout((n) => n + 1);
-            }}
-            onTimeUpdate={(e) => setPosition(e.currentTarget.currentTime)}
-            onSeeked={(e) => setPosition(e.currentTarget.currentTime)}
-            onError={onVideoError}
-            style={{
-              display: 'block',
-              maxHeight: '70vh',
-              maxWidth: '100%',
-              background: 'var(--surface-inset)',
-              border: '1px solid var(--line)',
-              borderRadius: 6,
-            }}
-          />
-          {box && (
-            <svg
-              role="img"
-              aria-label={`${showing.length} marks on the picture`}
-              width={box.width}
-              height={box.height}
-              onPointerDown={onDown}
-              onPointerMove={onMove}
-              onPointerUp={onUp}
-              style={{
-                position: 'absolute',
-                left: box.left + 1,
-                top: box.top + 1,
-                cursor: tool === 'none' ? 'default' : 'crosshair',
-                pointerEvents: tool === 'none' ? 'none' : 'auto',
-                touchAction: 'none',
-              }}
-            >
-              {showing.map((m) => (
-                <Shape key={m.id} mark={m} w={box.width} h={box.height} />
-              ))}
-              {draftMark && <Shape mark={draftMark} w={box.width} h={box.height} />}
-            </svg>
-          )}
-        </div>
-      ) : (
-        <Skeleton height={240} />
-      )}
-      {tool !== 'none' && (
-        <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: 12 }}>
-          Drag on the picture to draw at {partOf(new Date(now).toISOString())}. Choose Watch to play
-          again.
-        </p>
-      )}
-      {error && <FieldError>{error}</FieldError>}
 
-      <section aria-label="Bookmarks">
-        <div style={{ fontWeight: 600, fontSize: 13, margin: '4px 0' }}>Bookmarks</div>
-        {view.bookmarks.length === 0 && (
-          <p style={{ margin: '0 0 6px', color: 'var(--text-secondary)' }}>
-            None yet. Tests add them with <span className="mono">xenon: bookmark</span>.
-          </p>
-        )}
-        <ul
-          style={{
-            listStyle: 'none',
-            margin: 0,
-            padding: 0,
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 4,
-          }}
-        >
-          {view.bookmarks.map((b) => (
-            <li key={b.id} style={{ display: 'flex', gap: 8, alignItems: 'baseline' }}>
-              <button
-                type="button"
-                onClick={() => seek(b.at)}
-                className="tabnum"
-                style={{
-                  background: 'none',
-                  border: 0,
-                  padding: 0,
-                  color: 'var(--text-primary)',
-                  cursor: 'pointer',
-                  textDecoration: 'underline',
-                }}
-              >
-                {partOf(b.at)}
-              </button>
-              <span style={{ overflowWrap: 'anywhere' }}>{b.label}</span>
-              {b.note && <span style={{ color: 'var(--text-secondary)' }}>{b.note}</span>}
-              <span style={{ color: 'var(--text-muted)', fontSize: 12 }}>
-                {b.source === 'test' ? 'from the test' : ''}
+  const parts = view.parts.length;
+  const bytes = view.parts.reduce((sum, p) => sum + p.sizeBytes, 0);
+  const meta = `${parts} ${parts === 1 ? 'part' : 'parts'}, ${formatSize(bytes)}`;
+  const known = duration > 0 && Number.isFinite(duration);
+  const failurePct = failedEntry ? onScrubber(failedEntry.at) : null;
+  const ticks = moments
+    .filter((m) => m.kind !== 'failed')
+    .map((m) => ({ key: m.key, pct: onScrubber(m.at) }))
+    .filter((t): t is { key: string; pct: number } => t.pct !== null);
+
+  return (
+    <div onKeyDown={onKey}>
+      {sectionHead(
+        'Recording',
+        meta,
+        file && (
+          <>
+            <Btn
+              variant="secondary"
+              size="sm"
+              icon={<IconDownload size={16} />}
+              title={parts > 1 ? `Download part ${part + 1}` : undefined}
+              onClick={() =>
+                artifactDownloadUrl(file.artifactId)
+                  .then((url) => {
+                    window.location.href = url;
+                  })
+                  .catch((err) => setError(err?.message ?? 'Download failed'))
+              }
+            >
+              Download
+            </Btn>
+            <Btn
+              variant="secondary"
+              size="sm"
+              icon={<IconVideo size={16} />}
+              disabled={busy}
+              title="This part as a video with its marks and bookmark labels drawn on"
+              onClick={() => act(() => downloadBurnedRecording(session.id, part + 1))}
+            >
+              Burn marks into a copy
+            </Btn>
+            <Btn
+              variant="secondary"
+              size="sm"
+              icon={<IconDownload size={16} />}
+              disabled={busy}
+              onClick={() => act(() => downloadProofBundle({ sessionId: session.id }))}
+            >
+              Proof bundle
+            </Btn>
+          </>
+        ),
+      )}
+
+      {(parts > 1 || groupButton) && (
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          {parts > 1 && (
+            // Many parts (a phone turned often) scroll here rather than widen the page.
+            <div className="max-w-full overflow-x-auto">
+              <Segmented
+                label="Parts"
+                value={String(part)}
+                options={view.parts.map((_, i) => [String(i), `Part ${i + 1}`] as const)}
+                onChange={(k) => setPart(Number(k))}
+              />
+            </div>
+          )}
+          {groupButton}
+        </div>
+      )}
+
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_280px]">
+        <div className="flex min-w-0 flex-col gap-2">
+          <div
+            ref={stage}
+            className={`${CARD} flex min-w-0 flex-col overflow-hidden ${full ? 'h-full w-full !rounded-none' : ''}`}
+          >
+            <div
+              className={`flex justify-center px-4 py-6 ${full ? 'min-h-0 flex-1 items-center' : ''}`}
+              style={{ background: 'var(--rail)' }}
+            >
+              {src ? (
+                <div className="relative max-w-full">
+                  <video
+                    ref={video}
+                    key={file?.artifactId}
+                    src={src}
+                    playsInline
+                    preload="metadata"
+                    tabIndex={0}
+                    aria-label={`Recording of ${session.name ?? session.id}`}
+                    onClick={() => tool === 'none' && togglePlay()}
+                    onLoadedMetadata={(e) => {
+                      const v = e.currentTarget;
+                      v.playbackRate = rate;
+                      setDuration(v.duration);
+                      if (resumeAt.current > 0) v.currentTime = resumeAt.current;
+                      if (resumePlaying.current) void v.play().catch(() => undefined);
+                      resumePlaying.current = false;
+                      setLayout((n) => n + 1);
+                    }}
+                    onDurationChange={(e) => setDuration(e.currentTarget.duration)}
+                    onPlay={() => setPlaying(true)}
+                    onPause={() => setPlaying(false)}
+                    onEnded={() => setPlaying(false)}
+                    onTimeUpdate={(e) => setPosition(e.currentTarget.currentTime)}
+                    onSeeked={(e) => setPosition(e.currentTarget.currentTime)}
+                    onError={onVideoError}
+                    style={{
+                      display: 'block',
+                      maxWidth: '100%',
+                      maxHeight: full ? 'calc(100vh - 160px)' : '60vh',
+                      cursor: tool === 'none' ? 'pointer' : 'default',
+                    }}
+                  />
+                  {box && (
+                    <svg
+                      role="img"
+                      aria-label={`${showing.length} marks on the picture`}
+                      width={box.width}
+                      height={box.height}
+                      onPointerDown={onDown}
+                      onPointerMove={onMove}
+                      onPointerUp={onUp}
+                      style={{
+                        position: 'absolute',
+                        left: box.left,
+                        top: box.top,
+                        cursor: tool === 'none' ? 'default' : 'crosshair',
+                        pointerEvents: tool === 'none' ? 'none' : 'auto',
+                        touchAction: 'none',
+                      }}
+                    >
+                      {showing.map((m) => (
+                        <Shape key={m.id} mark={m} w={box.width} h={box.height} />
+                      ))}
+                      {draftMark && <Shape mark={draftMark} w={box.width} h={box.height} />}
+                    </svg>
+                  )}
+                </div>
+              ) : (
+                <div className="h-[240px] w-full max-w-[320px]" aria-busy="true" />
+              )}
+            </div>
+
+            <div className="flex items-center gap-3 px-3 py-2 sm:px-4">
+              <Btn
+                variant="ghost"
+                size="sm"
+                icon={playing ? <IconPause size={16} /> : <IconPlay size={16} />}
+                title={playing ? 'Pause' : 'Play'}
+                disabled={!src}
+                onClick={togglePlay}
+                className="!px-1.5"
+              />
+              <span className="shrink-0 whitespace-nowrap text-[13px] leading-5 text-ink tabnum">
+                {clock(position * 1000)}
+                {known && <span className="text-text-muted"> / {clock(duration * 1000)}</span>}
               </span>
+              <div className="relative h-7 min-w-0 flex-1">
+                <input
+                  type="range"
+                  min={0}
+                  max={known ? duration : 0}
+                  step={0.1}
+                  value={Math.min(position, known ? duration : 0)}
+                  disabled={!known}
+                  aria-label="Seek"
+                  aria-valuetext={`${clock(position * 1000)}${known ? ` of ${clock(duration * 1000)}` : ''}`}
+                  onChange={(e) => {
+                    const t = Number(e.target.value);
+                    if (video.current) video.current.currentTime = t;
+                    setPosition(t);
+                  }}
+                  className="peer absolute inset-0 z-10 m-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-default"
+                />
+                <div className="pointer-events-none absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 rounded-full bg-line-strong peer-focus-visible:[outline:2px_solid_var(--focus)] peer-focus-visible:[outline-offset:6px]">
+                  <div
+                    className="h-full rounded-full bg-ink"
+                    style={{ width: `${known ? Math.min(100, (position / duration) * 100) : 0}%` }}
+                  />
+                </div>
+                {ticks.map((t) => (
+                  <span
+                    key={t.key}
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-1/2 h-2.5 w-px -translate-y-1/2 bg-text-muted"
+                    style={{ left: `${t.pct}%` }}
+                  />
+                ))}
+                {failurePct !== null && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-1/2 h-4 w-[3px] -translate-x-1/2 -translate-y-1/2 rounded-full"
+                    style={{ left: `${failurePct}%`, background: 'var(--state-error)' }}
+                  />
+                )}
+                {known && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-1/2 size-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-raised bg-ink"
+                    style={{ left: `${Math.min(100, (position / duration) * 100)}%` }}
+                  />
+                )}
+              </div>
+              <select
+                aria-label="Playback speed"
+                value={rate}
+                onChange={(e) => {
+                  const r = Number(e.target.value);
+                  setRate(r);
+                  if (video.current) video.current.playbackRate = r;
+                }}
+                className="hidden h-7 shrink-0 rounded-control border border-line-control bg-raised px-1.5 text-[13px] text-ink tabnum sm:block"
+              >
+                {SPEEDS.map((s) => (
+                  <option key={s} value={s}>
+                    {s}×
+                  </option>
+                ))}
+              </select>
+              {canFull && (
+                <Btn
+                  variant="ghost"
+                  size="sm"
+                  icon={full ? <IconMinimize size={16} /> : <IconMaximize size={16} />}
+                  title={full ? 'Leave full screen' : 'Full screen'}
+                  onClick={toggleFull}
+                  className="!px-1.5"
+                />
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 border-t border-line px-3 py-2 sm:px-4">
+              <Segmented
+                label="Draw on the recording"
+                value={tool}
+                options={TOOLS.map((t) => [t.tool, t.label] as const)}
+                onChange={setTool}
+              />
+              <label className="flex items-center gap-1.5 text-[13px] text-text-secondary">
+                Colour
+                <input
+                  type="color"
+                  value={color}
+                  onChange={(e) => setColor(e.target.value)}
+                  aria-label="Mark colour"
+                  className="h-7 w-8 cursor-pointer rounded-control border border-line-control bg-raised p-0.5"
+                />
+              </label>
               <Btn
                 variant="secondary"
                 size="sm"
-                disabled={busy}
-                onClick={() => act(() => removeRecordingItem(session.id, 'bookmarks', b.id))}
+                disabled={busy || showing.length === 0}
+                onClick={() =>
+                  act(() => clearRecordingMarks(session.id, new Date(now).toISOString()))
+                }
               >
-                Remove
+                Clear marks here
               </Btn>
-            </li>
-          ))}
-        </ul>
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!label.trim()) return;
-            const text = label;
-            act(() =>
-              addRecordingBookmark(session.id, {
-                at: new Date(now).toISOString(),
-                label: text,
-              }).then(() => setLabel('')),
-            );
-          }}
-          style={{ display: 'flex', gap: 8, marginTop: 8 }}
-        >
-          <input
-            value={label}
-            onChange={(e) => setLabel(e.target.value)}
-            maxLength={120}
-            placeholder={`Bookmark ${partOf(new Date(now).toISOString())}`}
-            aria-label="Bookmark label"
-            style={{ flex: '1 1 auto', minWidth: 0 }}
-          />
-          <Btn variant="outline" size="sm" type="submit" disabled={busy || !label.trim()}>
-            Add
-          </Btn>
-        </form>
-      </section>
+              <span className="text-xs leading-4 text-text-muted tabnum">
+                {showing.length} showing · {view.marks.length} in all
+              </span>
+            </div>
+          </div>
 
-      {file && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-          <span className="tabnum" style={{ color: 'var(--text-muted)', fontSize: 12 }}>
-            <span className="mono">{file.name}</span> · {formatSize(file.sizeBytes)}
-            {file.approximate && ' · start time approximate (older Node)'}
-            {view.parts.length > 1 && ' · a new part starts when the device rotates'}
-          </span>
-          <Btn
-            variant="outline"
-            size="sm"
-            icon={<IconDownload size={16} />}
-            onClick={() =>
-              artifactDownloadUrl(file.artifactId)
-                .then((url) => {
-                  window.location.href = url;
-                })
-                .catch((err) => setError(err?.message ?? 'Download failed'))
-            }
-          >
-            Download
-          </Btn>
-          <Btn
-            variant="outline"
-            size="sm"
-            icon={<IconDownload size={16} />}
-            disabled={busy}
-            onClick={() => act(() => downloadProofBundle({ sessionId: session.id }))}
-          >
-            Proof bundle
-          </Btn>
-          <Btn
-            variant="outline"
-            size="sm"
-            icon={<IconDownload size={16} />}
-            disabled={busy}
-            title="This part as a video with its marks and bookmark labels drawn on"
-            onClick={() => act(() => downloadBurnedRecording(session.id, part + 1))}
-          >
-            Download with marks
-          </Btn>
+          {tool !== 'none' && (
+            <p className="m-0 text-xs leading-4 text-text-muted tabnum">
+              Drag on the picture to draw at {partOf(new Date(now).toISOString())}. Choose Watch to
+              play again.
+            </p>
+          )}
+          {error && <FieldError>{error}</FieldError>}
+          {file && (
+            <p className="m-0 text-xs leading-4 text-text-muted tabnum">
+              <span className="mono">{file.name}</span> · {formatSize(file.sizeBytes)}
+              {file.approximate && ' · start time approximate (older Node)'}
+              {parts > 1 && ' · a new part starts when the device rotates'}
+            </p>
+          )}
         </div>
-      )}
+
+        <section aria-label="Marks and bookmarks" className="min-w-0">
+          <h4 className="m-0 text-sm leading-5 font-semibold tracking-[-0.14px] text-ink">
+            Marks and bookmarks
+          </h4>
+          {moments.length === 0 ? (
+            <p className={`${CARD} m-0 mt-2 px-3 py-2.5 text-[13px] leading-5 text-text-secondary`}>
+              None yet. Tests add bookmarks with <span className="mono">xenon: bookmark</span>.
+            </p>
+          ) : (
+            <ul
+              className={`${CARD} m-0 mt-2 list-none max-h-[480px] divide-y divide-line overflow-y-auto p-0`}
+            >
+              {moments.map((m) => {
+                const pct = onScrubber(m.at);
+                const here =
+                  pct !== null && known && Math.abs((pct / 100) * duration - position) < 1;
+                const removable = m.kind === 'bookmark' || m.kind === 'mark';
+                return (
+                  <li
+                    key={m.key}
+                    className={`ds-edge flex items-start ${here ? 'bg-canvas' : ''}`}
+                    data-tone={m.kind === 'failed' ? 'error' : undefined}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        video.current?.pause();
+                        seek(m.at);
+                      }}
+                      className="flex min-w-0 flex-1 items-start gap-3 bg-transparent py-2.5 pr-2 pl-3 text-left text-[13px] leading-5 transition-colors duration-150 ease-out hover:bg-canvas"
+                    >
+                      <span className="shrink-0 text-text-muted tabnum">{partOf(m.at)}</span>
+                      <span className="min-w-0 [overflow-wrap:anywhere]">
+                        {m.kind === 'failed' && (
+                          <span className="inline-flex flex-wrap items-center gap-x-1.5 text-state-error-text">
+                            <StatusDot color="var(--state-error)" />
+                            Failed: {m.entry.name}
+                            {m.entry.detail && <span className="mono">{m.entry.detail}</span>}
+                          </span>
+                        )}
+                        {m.kind === 'step' && (
+                          <span className="text-ink">
+                            Step: {m.entry.name}
+                            {m.entry.detail ? ` ${m.entry.detail}` : ''}
+                          </span>
+                        )}
+                        {m.kind === 'bookmark' && (
+                          <>
+                            <span className="text-ink">{m.bookmark.label}</span>
+                            {m.bookmark.note && (
+                              <span className="block text-text-secondary">{m.bookmark.note}</span>
+                            )}
+                            {m.bookmark.source === 'test' && (
+                              <span className="block text-xs leading-4 text-text-muted">
+                                Bookmark from the test
+                              </span>
+                            )}
+                          </>
+                        )}
+                        {m.kind === 'mark' && (
+                          <span className="inline-flex items-center gap-1.5 text-ink">
+                            <StatusDot color={m.mark.color} />
+                            {MARK_WORDS[m.mark.shape]} mark
+                            {m.mark.shape === 'text' && m.mark.text ? `: ${m.mark.text}` : ''}
+                          </span>
+                        )}
+                      </span>
+                    </button>
+                    {removable && (
+                      <Btn
+                        variant="ghost"
+                        size="sm"
+                        disabled={busy}
+                        className="my-1.5 mr-1.5 shrink-0"
+                        ariaLabel={`Remove ${m.kind === 'bookmark' ? `bookmark ${m.bookmark.label}` : 'mark'} at ${partOf(m.at)}`}
+                        onClick={() =>
+                          act(() =>
+                            m.kind === 'bookmark'
+                              ? removeRecordingItem(session.id, 'bookmarks', m.bookmark.id)
+                              : removeRecordingItem(session.id, 'marks', m.mark.id),
+                          )
+                        }
+                      >
+                        Remove
+                      </Btn>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!label.trim()) return;
+              const text = label;
+              act(() =>
+                addRecordingBookmark(session.id, {
+                  at: new Date(now).toISOString(),
+                  label: text,
+                }).then(() => setLabel('')),
+              );
+            }}
+            className="mt-2 flex gap-2"
+          >
+            <input
+              ref={bookmarkInput}
+              value={label}
+              onChange={(e) => setLabel(e.target.value)}
+              maxLength={120}
+              placeholder={`Bookmark ${partOf(new Date(now).toISOString())}`}
+              aria-label="Bookmark label"
+              className="h-7 min-w-0 flex-1 rounded-control border border-line-control bg-raised px-2.5 text-[13px] text-ink tabnum"
+            />
+            <Btn variant="secondary" size="sm" type="submit" disabled={busy || !label.trim()}>
+              Add
+            </Btn>
+          </form>
+          <p className="m-0 mt-3 text-xs leading-4 text-text-muted">
+            Choose a row to go there. Steps come from the test&rsquo;s step commands. With the
+            player focused: Space plays or pauses, the arrow keys move 5 seconds, B adds a bookmark
+            {canFull ? ', F is full screen' : ''}.
+          </p>
+        </section>
+      </div>
     </div>
   );
 }
