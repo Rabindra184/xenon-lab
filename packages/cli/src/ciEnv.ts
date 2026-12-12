@@ -63,7 +63,14 @@ export function ciBuildInfo(env: Env): CiBuildInfo {
   return ciBuildInfoChecked(env).info;
 }
 
-/** The first provider found, in the order GitHub, GitLab, Jenkins, Azure; `{}` outside CI. */
+/**
+ * The variable that marks each CI this client reads, in the order they are tried. `ci/xenon-run.sh`
+ * asks for build information only when one is set and names the same list (a test keeps the two
+ * in step).
+ */
+export const CI_MARKERS = ['GITHUB_ACTIONS', 'GITLAB_CI', 'JENKINS_URL', 'TF_BUILD'] as const;
+
+/** The first provider found, in the order of `CI_MARKERS`; `{}` outside CI. */
 function detect(env: Env): CiBuildInfo {
   if (get(env, 'GITHUB_ACTIONS')) {
     const repository = get(env, 'GITHUB_REPOSITORY');

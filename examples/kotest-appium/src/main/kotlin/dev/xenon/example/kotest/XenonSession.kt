@@ -6,7 +6,11 @@ import io.appium.java_client.android.AndroidDriver
 import io.appium.java_client.android.options.UiAutomator2Options
 import io.appium.java_client.http.Filter
 import io.appium.java_client.http.HttpHandler
+import java.io.IOException
 import java.net.URI
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermission
 import java.time.Duration
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -22,17 +26,26 @@ class XenonConfig(val webDriverUrl: URI, val apiKey: String, val build: String) 
 
     companion object {
         /**
-         * Reads `XENON_HUB_URL`, `XENON_API_KEY` and `XENON_BUILD`. The key comes from the
-         * environment only: a `-D` system property would be printed into the XML report.
+         * Reads `XENON_HUB_URL`, `XENON_API_KEY` (or `XENON_API_KEY_FILE`) and `XENON_BUILD`. The
+         * key comes from the environment or a file only: a `-D` system property would be printed
+         * into the XML report. As in the `xenon` client, a key file wins over `XENON_API_KEY` and
+         * must be its owner's alone.
          */
         fun fromEnv(env: Map<String, String> = System.getenv()): XenonConfig {
-            fun required(name: String): String =
-                env[name]?.trim()?.takeIf { it.isNotEmpty() } ?: error("Set $name")
+            fun optional(name: String): String? = env[name]?.trim()?.takeIf { it.isNotEmpty() }
+            fun required(name: String): String = optional(name) ?: error("Set $name")
             val url = webDriverUrl(required("XENON_HUB_URL"))
-            val key = required("XENON_API_KEY")
+            // As the client: an empty value is unset, a blank one a path (and refused).
+            val keyFile = env["XENON_API_KEY_FILE"]?.takeIf { it.isNotEmpty() }
+            val (key, source) = if (keyFile != null) {
+                readKeyFile(keyFile) to "XENON_API_KEY_FILE"
+            } else {
+                (optional("XENON_API_KEY") ?: error("Set XENON_API_KEY or XENON_API_KEY_FILE")) to
+                    "XENON_API_KEY"
+            }
             // The key goes into a header, and the JDK quotes a value it cannot send in its error.
             check(key.all { it in '!'..'~' }) {
-                "XENON_API_KEY holds a space, a line break or another character a key never has"
+                "$source holds a space, a line break or another character a key never has"
             }
             return XenonConfig(
                 url,
@@ -40,6 +53,44 @@ class XenonConfig(val webDriverUrl: URI, val apiKey: String, val build: String) 
                 env["XENON_BUILD"]?.trim()?.takeIf { it.isNotEmpty() } ?: localBuild,
             )
         }
+
+        /**
+         * The key in [name]'s file, trimmed (an editor ends it with a line break). Messages name the
+         * file, never what is in it. A relative path is read from this JVM's working directory,
+         * which under Gradle is the project's: `xenon-run.sh` passes an absolute one.
+         */
+        private fun readKeyFile(name: String): String {
+            val path = runCatching { Path.of(name) }.getOrNull()
+            check(path != null && Files.exists(path)) { "cannot read XENON_API_KEY_FILE $name" }
+            check(Files.isRegularFile(path)) { "XENON_API_KEY_FILE $name is not a file" }
+            val shared = try {
+                Files.getPosixFilePermissions(path).any { it in GROUP_OR_OTHERS }
+            } catch (e: UnsupportedOperationException) {
+                false // Windows has no such bits.
+            } catch (e: IOException) {
+                error("cannot read XENON_API_KEY_FILE $name")
+            }
+            check(!shared) {
+                "XENON_API_KEY_FILE $name can be read by other users of this machine; " +
+                    "run: chmod 600 $name"
+            }
+            val text = try {
+                Files.readString(path)
+            } catch (e: IOException) {
+                error("cannot read XENON_API_KEY_FILE $name")
+            }
+            return text.trim().takeIf { it.isNotEmpty() }
+                ?: error("XENON_API_KEY_FILE $name is empty")
+        }
+
+        private val GROUP_OR_OTHERS = setOf(
+            PosixFilePermission.GROUP_READ,
+            PosixFilePermission.GROUP_WRITE,
+            PosixFilePermission.GROUP_EXECUTE,
+            PosixFilePermission.OTHERS_READ,
+            PosixFilePermission.OTHERS_WRITE,
+            PosixFilePermission.OTHERS_EXECUTE,
+        )
 
         /** The value is never put into a message: someone may have pasted a key into it. */
         private fun webDriverUrl(hub: String): URI {
