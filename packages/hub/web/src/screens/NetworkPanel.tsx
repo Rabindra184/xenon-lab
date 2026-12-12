@@ -438,11 +438,11 @@ export function NetworkPanel({ sessionId, running }: { sessionId: string; runnin
         {error && <FieldError>{error}</FieldError>}
         {undecrypted > 0 && (
           <p className="m-0 max-w-[80ch] text-[13px] leading-5 text-text-secondary">
-            {undecrypted === 1 ? '1 connection was' : `${undecrypted} connections were`} not
-            decrypted: the app did not trust the lab&apos;s certificate, so the Node passed the host
-            through unread from then on. To read its HTTPS, install the CA certificate on the phone
-            and let the app trust user certificates in its network security config. A rooted
-            emulator below Android 14 trusts it on its own.
+            {undecrypted === 1
+              ? '1 connection was not decrypted: the app did not trust the lab’s certificate, so the Node passed that host through unread from then on. To read its HTTPS'
+              : `${undecrypted} connections were not decrypted: the app did not trust the lab’s certificate, so the Node passed those hosts through unread from then on. To read their HTTPS`}
+            , install the CA certificate on the phone and let the app trust user certificates in its
+            network security config. A rooted emulator below Android 14 trusts it on its own.
           </p>
         )}
         {current === null && (
