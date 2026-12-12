@@ -155,6 +155,15 @@ inside the dashboard.
   session panel's header carries its session's). It is the cue seen from across the room; the
   dot and word stay in the row. Ended and no-verdict rows have none. Chosen 2026-12-12 over a
   brand hue: colour still means state only.
+- **Session panel.** Its tabs are pages of one session (drawn from a Magic Patterns study,
+  2026-12-12): a raised header and tab strip over a canvas-coloured body, content in a column at
+  most 1000px wide, sections 32px apart, each a 20px heading with one muted line under it and its
+  controls on the right, its content in a raised 12px card. In the command timeline every command
+  carries its result edge (green answered, red failed); a test's step is a band on the canvas
+  colour, and a failed command's error opens in the row under it. The first failed command's
+  screenshot sits beside it on the Overview. Nothing in the panel is invented: a likely cause
+  only from the organisation's AI provider, no comparison with other runs until the Hub serves
+  one.
 - **Tables.** Semantic `<table>`, full width of their section, row label column wide enough not to
   wrap, numeric columns and their headers right-aligned with tabular numerals, identifiers in mono,
   body cells aligned to the first text baseline, no zebra stripes (hover and selection use

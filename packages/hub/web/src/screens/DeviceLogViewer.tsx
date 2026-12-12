@@ -200,8 +200,8 @@ export function DeviceLogViewer({
         role="log"
         aria-label="Device log lines"
         tabIndex={0}
-        className="mono rounded-control border border-line bg-inset overflow-auto"
-        style={{ maxHeight: 420, fontSize: 12, lineHeight: '18px', padding: '6px 0' }}
+        className="mono overflow-auto rounded-card bg-inset"
+        style={{ maxHeight: 480, fontSize: 12, lineHeight: '18px', padding: '8px 0' }}
       >
         {shown.length === 0 ? (
           <div className="px-3 py-2 text-text-muted" style={{ fontFamily: 'inherit' }}>
@@ -211,15 +211,26 @@ export function DeviceLogViewer({
           shown.map((l) => (
             <div
               key={l.n}
-              className={`px-3 whitespace-pre-wrap ${l.n === firstError ? 'ds-edge bg-raised font-medium' : ''}`}
+              className={`flex gap-4 pr-4 ${l.n === firstError ? 'ds-edge bg-raised font-medium' : ''}`}
               data-tone={l.n === firstError ? 'error' : undefined}
               title={l.n === firstError ? 'The first error near the failed command' : undefined}
-              style={{
-                wordBreak: 'break-word',
-                color: SEV_COLOR[l.sev] ?? 'var(--text-secondary)',
-              }}
             >
-              {l.text}
+              {/* The line's number in what was read: a long log's last part counts from its cut. */}
+              <span
+                aria-hidden="true"
+                className="tabnum w-12 flex-none select-none text-right text-text-muted"
+              >
+                {l.n}
+              </span>
+              <span
+                className="min-w-0 whitespace-pre-wrap"
+                style={{
+                  wordBreak: 'break-word',
+                  color: SEV_COLOR[l.sev] ?? 'var(--text-secondary)',
+                }}
+              >
+                {l.text}
+              </span>
             </div>
           ))
         )}
