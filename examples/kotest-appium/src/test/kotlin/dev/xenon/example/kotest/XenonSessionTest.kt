@@ -10,11 +10,23 @@ import io.kotest.matchers.string.shouldMatch
 import io.kotest.matchers.string.shouldNotContain
 import java.net.InetSocketAddress
 import java.net.URI
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.CopyOnWriteArrayList
 
 private data class Seen(val path: String, val uri: String, val key: String?, val body: String)
 
 private val env = mapOf("XENON_HUB_URL" to "http://hub:4723/", "XENON_API_KEY" to "key-123")
+
+/** A key file holding [text], with [mode] (`rw-------` unless said). */
+private fun keyFile(text: String, mode: String = "rw-------"): Path {
+    val file = Files.createTempFile("xenon-key", ".txt")
+    file.toFile().deleteOnExit()
+    Files.writeString(file, text)
+    Files.setPosixFilePermissions(file, PosixFilePermissions.fromString(mode))
+    return file
+}
 
 class XenonSessionTest : FunSpec({
     test("the WebDriver address is the Hub's origin and /wd/hub") {
@@ -45,11 +57,43 @@ class XenonSessionTest : FunSpec({
         }
     }
 
+    test("a key file is read, trimmed, and wins over XENON_API_KEY") {
+        val file = keyFile("xk_from_file\n")
+        val noKey = env - "XENON_API_KEY"
+        XenonConfig.fromEnv(noKey + ("XENON_API_KEY_FILE" to file.toString())).apiKey shouldBe
+            "xk_from_file"
+        XenonConfig.fromEnv(env + ("XENON_API_KEY_FILE" to file.toString())).apiKey shouldBe
+            "xk_from_file"
+        XenonConfig.fromEnv(env + ("XENON_API_KEY_FILE" to "")).apiKey shouldBe "key-123"
+    }
+
+    test("a key file that is missing, shared, empty or not one line is refused by name only") {
+        val noKey = env - "XENON_API_KEY"
+        val missing = Path.of(System.getProperty("java.io.tmpdir"), "xenon-no-such-key-file")
+        val cases = listOf(
+            missing to "cannot read",
+            Path.of(System.getProperty("java.io.tmpdir")) to "not a file",
+            Path.of(" ") to "cannot read",
+            keyFile("xk_secret_shared", "rw-r--r--") to "chmod 600",
+            keyFile(" \n") to "is empty",
+            keyFile("xk_secret_one\nxk_secret_two") to "line break",
+        )
+        for ((file, says) in cases) {
+            val refused = shouldThrow<IllegalStateException> {
+                XenonConfig.fromEnv(noKey + ("XENON_API_KEY_FILE" to file.toString()))
+            }
+            refused.message!! shouldContain "XENON_API_KEY_FILE"
+            refused.message!! shouldContain says
+            refused.stackTraceToString() shouldNotContain "xk_secret"
+        }
+    }
+
     test("a missing setting is named") {
         shouldThrow<IllegalStateException> { XenonConfig.fromEnv(emptyMap()) }
             .message!! shouldContain "XENON_HUB_URL"
-        shouldThrow<IllegalStateException> { XenonConfig.fromEnv(env - "XENON_API_KEY") }
-            .message!! shouldContain "XENON_API_KEY"
+        val noKey = shouldThrow<IllegalStateException> { XenonConfig.fromEnv(env - "XENON_API_KEY") }
+        noKey.message!! shouldContain "XENON_API_KEY"
+        noKey.message!! shouldContain "XENON_API_KEY_FILE"
     }
 
     test("an address with anything but scheme, host and port is refused without being echoed") {

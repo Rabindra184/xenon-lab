@@ -8,14 +8,15 @@ Needs JDK 17, Gradle 8.14 or newer (no wrapper is committed) and a Hub with an A
 
 ## Settings
 
-Read from the environment only. Do not pass the key as a `-D` system property: test reports print
-those.
+Read from the environment only, or for the key a file. Do not pass the key as a `-D` system
+property: test reports print those.
 
-| Variable        | Meaning                                                            |
-| --------------- | ------------------------------------------------------------------ |
-| `XENON_HUB_URL` | `http(s)://host[:port]` of the Hub, nothing else                   |
-| `XENON_API_KEY` | An API key (`xk_...`) of your organisation, with the engineer role |
-| `XENON_BUILD`   | The build the run belongs to; unset, `local-<date>-<time>`         |
+| Variable             | Meaning                                                                                                                                                              |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `XENON_HUB_URL`      | `http(s)://host[:port]` of the Hub, nothing else                                                                                                                     |
+| `XENON_API_KEY`      | An API key (`xk_...`) of your organisation, with the engineer role                                                                                                   |
+| `XENON_API_KEY_FILE` | A file holding the key instead, readable by you alone (`chmod 600`); wins over `XENON_API_KEY`. Give an absolute path: Gradle runs tests in this project's directory |
+| `XENON_BUILD`        | The build the run belongs to; unset, `local-<date>-<time>`                                                                                                           |
 
 ## Run
 

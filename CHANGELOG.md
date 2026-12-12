@@ -5,6 +5,16 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ## Unreleased
 
+### Fixed
+
+- **The CI step works with a key file** (`packages/cli/ci/xenon-run.sh`, INT-016, found on its
+  first run on a real phone). With `XENON_API_KEY_FILE` the test command got no key, so the Kotest
+  example stopped at its start: it now reads the same file (as the client does: it wins over
+  `XENON_API_KEY` and must be its owner's alone), and the script hands the test command the
+  file's absolute path. Outside a CI it recognises, the script no longer asks for build
+  information and prints a usage error for it. `docs/ci.md` now says not to upload a report for
+  tests the suite already reports, which showed every test twice.
+
 ### Added
 
 - **AI agents can test the team's own app** (`xenon_list_apps`, INT-018, ADR-0030 amended). An
