@@ -181,7 +181,14 @@ export function SessionFailure({
     let live = true;
     fetchSessionTestCases(sessionId)
       .then((all) => {
-        if (live) setFailedTests(all.filter((t) => t.status === 'failed'));
+        if (!live) return;
+        // One entry per test case: a test's window may close and reopen on the same session.
+        const seen = new Set<string>();
+        setFailedTests(
+          all.filter(
+            (t) => t.status === 'failed' && !seen.has(t.testCaseId) && !!seen.add(t.testCaseId),
+          ),
+        );
       })
       // Supplementary: a Hub without test cases (503) or an older one leaves the card as it was.
       .catch(() => {});
