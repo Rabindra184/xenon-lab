@@ -438,6 +438,45 @@ function rowTone(s: RunSession): StateTone | undefined {
   return STATUS_CHIP_TONE[statusWord(s.status)];
 }
 
+/** What a failed test session failed with; null for anything else (a manual session's end too). */
+function failureOf(s: RunSession): { category: string | null; reason: string | null } | null {
+  if (s.origin === 'manual' || statusWord(s.status) !== 'failed') return null;
+  if (!s.failureCategory && !s.failureReason) return null;
+  return { category: s.failureCategory, reason: s.failureReason };
+}
+
+/**
+ * The Failure column: the filed category as words, and the reason under it in two lines at most
+ * (the whole reason on hover), so a failed row says why without opening it.
+ */
+function FailureCell({ session }: { session: RunSession }) {
+  const f = failureOf(session);
+  if (!f) return null;
+  return (
+    <div className="min-w-0" title={f.reason ?? undefined}>
+      {f.category && (
+        <div className="truncate text-[13px] font-medium leading-5 text-ink">
+          {sentence(f.category)}
+        </div>
+      )}
+      {f.reason && (
+        <div
+          className="text-xs leading-4 text-text-secondary"
+          style={{
+            display: '-webkit-box',
+            WebkitBoxOrient: 'vertical',
+            WebkitLineClamp: f.category ? 1 : 2,
+            overflow: 'hidden',
+            overflowWrap: 'anywhere',
+          }}
+        >
+          {f.reason}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** Loads the filtered sessions a page at a time; `filter` or `refresh` changing starts over. */
 function useRunPages(filter: RunFilter, refresh = 0) {
   const [sessions, setSessions] = useState<RunSession[]>([]);
@@ -555,6 +594,9 @@ function SessionTable({
 }) {
   const th = stickyHeader ? stickyTh : undefined;
   const { sessions, loading, error, more } = useRunPages(filter, refresh);
+  // An empty column is noise: Failure and Tags show only when a session on the page has one.
+  const anyFailure = sessions.some((s) => failureOf(s) !== null);
+  const anyTags = sessions.some((s) => s.tags.length > 0);
   const [ownOpenId, setOwnOpenId] = useState<string | null>(null);
   const linked = onOpenChange !== undefined;
   const openId = linked ? (linkedId ?? null) : ownOpenId;
@@ -617,6 +659,11 @@ function SessionTable({
                   <th scope="col" style={th}>
                     Status
                   </th>
+                  {anyFailure && (
+                    <th scope="col" className="hidden lg:table-cell" style={th}>
+                      Failure
+                    </th>
+                  )}
                   {!hideBuild && (
                     <th scope="col" style={th}>
                       Build
@@ -631,9 +678,11 @@ function SessionTable({
                   <th scope="col" className="num" style={th}>
                     Length
                   </th>
-                  <th scope="col" style={th}>
-                    Tags
-                  </th>
+                  {anyTags && (
+                    <th scope="col" style={th}>
+                      Tags
+                    </th>
+                  )}
                 </tr>
               </thead>
               <tbody>
@@ -678,9 +727,12 @@ function SessionTable({
                           </span>
                         )}
                       </div>
+                      {/* A failure has its own column on a wide screen; a manual session's end
+                          reason, and a failure on a narrow one, stay under the name. */}
                       {s.failureReason && (
                         <div
                           title={s.failureReason}
+                          className={failureOf(s) ? 'lg:hidden' : undefined}
                           style={{
                             fontSize: 12,
                             color: 'var(--text-muted)',
@@ -716,6 +768,11 @@ function SessionTable({
                         </div>
                       )}
                     </td>
+                    {anyFailure && (
+                      <td className="hidden lg:table-cell" style={{ maxWidth: 300 }}>
+                        <FailureCell session={s} />
+                      </td>
+                    )}
                     {!hideBuild && (
                       <td>
                         {s.build ? (
@@ -773,32 +830,34 @@ function SessionTable({
                     <td className="num" style={{ whiteSpace: 'nowrap' }}>
                       {s.endedAt ? formatDur(s.endedAt - s.startedAt) : '—'}
                     </td>
-                    <td>
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                        {s.tags.map((t) => (
-                          <button
-                            key={t}
-                            type="button"
-                            onClick={onTag ? () => onTag(t) : undefined}
-                            disabled={!onTag}
-                            title={onTag ? `Show sessions tagged ${t}` : undefined}
-                            className="mono"
-                            style={{
-                              fontSize: 12,
-                              lineHeight: '18px',
-                              padding: '0 6px',
-                              border: '1px solid var(--line)',
-                              borderRadius: 4,
-                              background: 'var(--surface-raised)',
-                              color: 'var(--text-secondary)',
-                              cursor: onTag ? 'pointer' : 'default',
-                            }}
-                          >
-                            {t}
-                          </button>
-                        ))}
-                      </div>
-                    </td>
+                    {anyTags && (
+                      <td>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                          {s.tags.map((t) => (
+                            <button
+                              key={t}
+                              type="button"
+                              onClick={onTag ? () => onTag(t) : undefined}
+                              disabled={!onTag}
+                              title={onTag ? `Show sessions tagged ${t}` : undefined}
+                              className="mono"
+                              style={{
+                                fontSize: 12,
+                                lineHeight: '18px',
+                                padding: '0 6px',
+                                border: '1px solid var(--line)',
+                                borderRadius: 4,
+                                background: 'var(--surface-raised)',
+                                color: 'var(--text-secondary)',
+                                cursor: onTag ? 'pointer' : 'default',
+                              }}
+                            >
+                              {t}
+                            </button>
+                          ))}
+                        </div>
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>

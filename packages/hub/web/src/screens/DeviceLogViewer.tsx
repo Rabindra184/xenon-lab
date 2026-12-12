@@ -3,7 +3,8 @@
 // usually where the bug is.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Btn, FieldError, Input, IconSearch, Skeleton } from '../primitives';
+import { Btn, FieldError, IconCopy, Input, IconSearch, Skeleton } from '../primitives';
+import { copyWithToast } from '../toast';
 import { fetchDeviceLog } from '../api';
 import type { DeviceLogTail } from '../api';
 import { formatSize } from './SessionEvidence';
@@ -99,6 +100,20 @@ export function DeviceLogViewer({
     );
   }, [lines, q, level, near, failAt]);
   const shown = matching.slice(-SHOWN);
+  // The first error in the "Near the failure" window: the line a tester looks for first.
+  // Only with a failure time and timed lines (Android); never a guess on a log without times.
+  const firstError = useMemo(
+    () =>
+      Number.isFinite(failAt)
+        ? lines.find((l) => l.sev === 'error' && isNear(l.at, failAt))?.n
+        : undefined,
+    [lines, failAt],
+  );
+  const copyShown = () =>
+    void copyWithToast(
+      shown.map((l) => l.text).join('\n'),
+      `${shown.length.toLocaleString()} ${shown.length === 1 ? 'line' : 'lines'}`,
+    );
   // The end is where a failure usually is: the view opens there, and again after each filter.
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -169,6 +184,16 @@ export function DeviceLogViewer({
           {tail.from > 0 &&
             ` · the last ${formatSize(tail.size - tail.from)} of ${formatSize(tail.size)}; download for all of it`}
         </span>
+        <Btn
+          variant="outline"
+          size="sm"
+          icon={<IconCopy size={14} />}
+          disabled={shown.length === 0}
+          title="Copy the lines shown, as filtered"
+          onClick={copyShown}
+        >
+          Copy
+        </Btn>
       </div>
       <div
         ref={box}
@@ -186,7 +211,9 @@ export function DeviceLogViewer({
           shown.map((l) => (
             <div
               key={l.n}
-              className="px-3 whitespace-pre-wrap"
+              className={`px-3 whitespace-pre-wrap ${l.n === firstError ? 'ds-edge bg-raised font-medium' : ''}`}
+              data-tone={l.n === firstError ? 'error' : undefined}
+              title={l.n === firstError ? 'The first error near the failed command' : undefined}
               style={{
                 wordBreak: 'break-word',
                 color: SEV_COLOR[l.sev] ?? 'var(--text-secondary)',

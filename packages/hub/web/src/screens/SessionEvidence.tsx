@@ -15,6 +15,8 @@ import {
   Toggle,
   EmptyState,
   IconCamera,
+  IconMaximize,
+  IconMinimize,
   IconTerm,
   STATE_COLOR,
   StatusDot,
@@ -38,10 +40,12 @@ import { SessionPerformance } from './SessionPerformance';
 import { BugReportButtons, SessionFailure } from './SessionFailure';
 import { DeviceLogViewer } from './DeviceLogViewer';
 import { entryIndexAt, isVerdictEntry, testEntryLabels } from '../timelineModel';
+import { executionStages, type ExecutionStage, type StageState } from '../executionStages';
 import type { TestEntryLabel } from '../timelineModel';
 import { verdictOf } from '../testResultsModel';
 
 const POLL_MS = 3_000;
+const FULL_KEY = 'xenon.sessionPanel.full';
 
 export const sectionHead = (title: string, note?: ReactNode) => (
   <div style={{ display: 'flex', alignItems: 'baseline', gap: 12, margin: '0 0 8px' }}>
@@ -185,6 +189,93 @@ function Shot({ id, label, maxHeight }: { id: string; label: string; maxHeight?:
         background: 'var(--surface-inset)',
       }}
     />
+  );
+}
+
+const STAGE_STATE: Record<StageState, { tone: 'ok' | 'error' | 'busy' | 'off'; word: string }> = {
+  done: { tone: 'ok', word: 'Done' },
+  failed: { tone: 'error', word: 'Failed' },
+  running: { tone: 'busy', word: 'Running' },
+  not_reached: { tone: 'off', word: 'Not reached' },
+};
+
+/**
+ * Where the run got to, as three stages in order (a real sequence, so numbered): the stage it
+ * stopped at carries the error edge, and a stage with a timeline row opens it there. Shown only
+ * while a run is going or after one failed; a clean pass needs no map.
+ */
+function ExecutionStages({
+  stages,
+  running,
+  onShow,
+}: {
+  stages: ExecutionStage[];
+  running: boolean;
+  onShow: (entryId: string) => void;
+}) {
+  const title = running ? 'Where it is' : 'Where it stopped';
+  return (
+    <section aria-label={title}>
+      {sectionHead(title)}
+      <ol className="m-0 grid list-none grid-cols-1 divide-y divide-line overflow-hidden rounded-card border border-line p-0 sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+        {stages.map((st, i) => {
+          const state = STAGE_STATE[st.state];
+          // The edge marks where the run stopped: the first failed stage only.
+          const stoppedHere = st === stages.find((x) => x.state === 'failed');
+          const body = (
+            <>
+              <span className="flex items-center gap-2 text-xs leading-4 text-text-muted">
+                <span className="tabnum">{i + 1}</span>
+                <span className="truncate">{st.label}</span>
+              </span>
+              <Status
+                tone={state.tone}
+                size="sm"
+                style={{ color: 'var(--text-primary)', fontWeight: 500 }}
+              >
+                {state.word}
+              </Status>
+              {st.note && (
+                <span
+                  className="text-xs leading-4 text-text-secondary"
+                  style={{
+                    display: '-webkit-box',
+                    WebkitBoxOrient: 'vertical',
+                    WebkitLineClamp: 2,
+                    overflow: 'hidden',
+                    overflowWrap: 'anywhere',
+                  }}
+                  title={st.note}
+                >
+                  {st.note}
+                </span>
+              )}
+            </>
+          );
+          return (
+            <li
+              key={st.key}
+              className="ds-edge min-w-0"
+              data-tone={stoppedHere ? 'error' : undefined}
+              aria-current={stoppedHere ? 'step' : undefined}
+            >
+              {st.entryId ? (
+                <button
+                  type="button"
+                  onClick={() => onShow(st.entryId!)}
+                  title="Show in the timeline"
+                  className="flex h-full w-full flex-col items-start gap-1 px-3 py-2.5 text-left transition-colors duration-150 hover:bg-inset"
+                >
+                  {body}
+                </button>
+              ) : (
+                <div className="flex h-full flex-col items-start gap-1 px-3 py-2.5">{body}</div>
+              )}
+            </li>
+          );
+        })}
+      </ol>
+    </section>
   );
 }
 
@@ -627,6 +718,22 @@ export function SessionEvidence({
   // A row the Summary pointed at: marked in the timeline, and scrolled to when it opens there.
   const [shownId, setShownId] = useState<string | null>(null);
   const [tab, setTab] = useState(at ? 'timeline' : 'summary');
+  // Full width for a long log or timeline, remembered in this browser like the page's charts.
+  const [full, setFullState] = useState(() => {
+    try {
+      return localStorage.getItem(FULL_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const setFull = (v: boolean) => {
+    setFullState(v);
+    try {
+      localStorage.setItem(FULL_KEY, v ? '1' : '0');
+    } catch {
+      // Private mode: the choice lasts for this panel only.
+    }
+  };
   const running = session.status === 'running';
   const { can, me } = useMe();
   // As the Hub decides (mayInspectSession): the test's creator, or an admin with devices:control.
@@ -735,14 +842,20 @@ export function SessionEvidence({
       .catch((err) => setFailure(err?.message ?? 'Download failed'));
 
   const commandCount = (entries ?? []).filter((e) => e.kind === 'command').length;
+  const stages = useMemo(() => {
+    const all = entries ? executionStages(session, entries) : null;
+    return all?.some((st) => st.state !== 'done') ? all : null;
+  }, [session, entries]);
   // A tab says how much it holds once that is known. Where something went wrong the number is
   // that instead, in red beside a dot and named in words: failed commands, crashes.
   const tabs: { key: string; label: string; count?: number; alert?: string }[] = [
-    { key: 'summary', label: 'Summary' },
+    { key: 'summary', label: 'Overview' },
     failures > 0
       ? { key: 'timeline', label: 'Timeline', count: failures, alert: 'failed' }
       : { key: 'timeline', label: 'Timeline', count: entries ? commandCount : undefined },
     { key: 'screens', label: 'Screenshots', count: shots?.length },
+    // The recording sits with the other pictures of the run, before the text evidence.
+    ...(recording ? [{ key: 'recording', label: 'Recording' }] : []),
     crashes.length > 0
       ? {
           key: 'logs',
@@ -753,7 +866,6 @@ export function SessionEvidence({
       : { key: 'logs', label: 'Logs', count: logs?.length },
     { key: 'network', label: 'Network' },
     { key: 'performance', label: 'Performance' },
-    ...(recording ? [{ key: 'recording', label: 'Recording' }] : []),
   ];
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const moveTab = (from: number, step: number) => {
@@ -765,7 +877,9 @@ export function SessionEvidence({
   return (
     <aside
       aria-label="Session evidence"
-      className="fixed bottom-0 right-0 top-14 z-30 flex w-full sm:w-[600px] lg:w-[720px] flex-col overflow-hidden border-l border-line bg-raised"
+      className={`fixed bottom-0 right-0 top-14 z-30 flex w-full flex-col overflow-hidden border-l border-line bg-raised ${
+        full ? 'left-0' : 'sm:w-[640px] lg:w-[800px] xl:w-[880px]'
+      }`}
       style={{ boxShadow: 'var(--shadow-menu)' }}
     >
       {/* The result edge of the row it opened from, carried into the panel's header. */}
@@ -810,6 +924,16 @@ export function SessionEvidence({
               Inspect (read only)
             </Btn>
           )}
+          <Btn
+            variant="secondary"
+            size="sm"
+            className="hidden sm:inline-flex"
+            icon={full ? <IconMinimize size={14} /> : <IconMaximize size={14} />}
+            title={full ? 'Back to a side panel' : 'Use the full width'}
+            aria-label={full ? 'Back to a side panel' : 'Use the full width'}
+            aria-pressed={full}
+            onClick={() => setFull(!full)}
+          />
           <Btn variant="secondary" size="sm" onClick={onClose}>
             Close
           </Btn>
@@ -874,6 +998,9 @@ export function SessionEvidence({
           {tab === 'summary' && (
             <>
               <SummaryLine session={session} entries={entries} onShow={showInTimeline} />
+              {stages && (
+                <ExecutionStages stages={stages} running={running} onShow={showInTimeline} />
+              )}
 
               <SessionFailure
                 sessionId={session.id}
@@ -1167,13 +1294,6 @@ export function SessionEvidence({
                       </tbody>
                     </table>
                   </div>
-                )}
-                {shown.length > 0 && (
-                  <p style={{ margin: '8px 0 0', color: 'var(--text-muted)', fontSize: 12 }}>
-                    Each reply carries its command id as{' '}
-                    <span className="mono">X-Xenon-Command-Id</span>; a failed command shows it, and
-                    any row shows it on hover.
-                  </p>
                 )}
               </section>
             </>

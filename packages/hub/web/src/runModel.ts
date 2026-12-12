@@ -88,6 +88,8 @@ export const buildKey = (b: { name: string; startedAt: string }): string =>
 export interface RunSession extends V1Session {
   build: string | null;
   failureReason: string | null;
+  /** Its filed failure category (docs/adr/0036), shown in the list's Failure column. */
+  failureCategory: string | null;
   version: string;
   tags: string[];
   /** Its verdict against its performance limits (docs/adr/0035); null before it is rolled up. */
@@ -125,6 +127,7 @@ export const runSessionOf = (raw: RawRunSession): RunSession => ({
   recording: raw.recording,
   build: raw.build ?? null,
   failureReason: raw.failureReason ?? null,
+  failureCategory: raw.failureCategory ?? null,
   version: raw.device.version ?? '',
   tags: Array.isArray(raw.tags) ? raw.tags : [],
   performance: raw.performance ?? null,

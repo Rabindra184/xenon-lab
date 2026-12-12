@@ -29,7 +29,9 @@ import {
   List,
   ListChecks,
   ListFilter,
+  Maximize2,
   Menu as MenuGlyph,
+  Minimize2,
   Package,
   PanelLeftClose,
   PanelLeftOpen,
@@ -156,6 +158,8 @@ export const IconGrid = lucide(LayoutGrid);
 export const IconList = lucide(List);
 export const IconRefresh = lucide(RefreshCw);
 export const IconExternal = lucide(ExternalLink);
+export const IconMaximize = lucide(Maximize2);
+export const IconMinimize = lucide(Minimize2);
 
 // Platform glyphs — our own stylized marks (not real trademark logos)
 interface PlatformGlyphProps {

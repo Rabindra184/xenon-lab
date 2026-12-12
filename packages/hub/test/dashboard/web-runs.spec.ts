@@ -158,12 +158,19 @@ describe('History sessions from GET /v1/sessions (runModel.ts)', () => {
       recording: false,
       build: 'nightly-42',
       failureReason: null,
+      failureCategory: null,
       version: '14',
       tags: ['smoke'],
       performance: null,
       mine: false,
       origin: 'test',
     });
+  });
+
+  it('keeps the failure category, for the Failure column (docs/adr/0036)', () => {
+    expect(runSessionOf(raw({ failureCategory: 'APP_CRASH' })).failureCategory).to.equal(
+      'APP_CRASH',
+    );
   });
 
   it('keeps the performance verdict of the row (docs/adr/0035)', () => {
