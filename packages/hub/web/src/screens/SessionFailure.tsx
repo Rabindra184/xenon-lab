@@ -3,18 +3,10 @@
 
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import {
-  Btn,
-  FieldError,
-  IconAlert,
-  IconCopy,
-  IconDownload,
-  Skeleton,
-  Status,
-} from '../primitives';
+import { Btn, FieldError, IconAlert, IconCopy, IconDownload, Skeleton } from '../primitives';
 import { downloadBugReport, fetchSessionFailure } from '../api';
 import type { SessionFailure as Failure, TimelineEntry } from '../types';
-import { sectionHead } from './SessionEvidence';
+import { CARD, sectionHead } from './SessionEvidence';
 
 interface Runbook {
   label: string;
@@ -125,7 +117,7 @@ export const categoryLabel = (c: string | null | undefined) =>
   c ? (RUNBOOKS[c]?.label ?? RUNBOOKS.UNKNOWN!.label) : null;
 
 /** The first failed command in one line: what was asked, and what came back. */
-const commandLine = (e: TimelineEntry) =>
+export const commandLine = (e: TimelineEntry) =>
   [e.name, e.detail, `→ ${e.status ?? '—'}`, e.error].filter(Boolean).join(' ') +
   (e.message ? `: ${e.message}` : '');
 
@@ -152,6 +144,7 @@ export function SessionFailure({
   failed,
   firstFailed,
   commandEvidence,
+  shot,
   lastNoEffect,
   onShowStep,
 }: {
@@ -161,6 +154,8 @@ export function SessionFailure({
   firstFailed?: TimelineEntry;
   /** Shown under the first failed command: the way to its timeline row, and its screenshot. */
   commandEvidence?: ReactNode;
+  /** The screen at the first failed command, beside it (a narrow column; under it on a phone). */
+  shot?: ReactNode;
   /** The last action before the failure whose check saw no change (`xenon:actionEffect`). */
   lastNoEffect?: { entry: TimelineEntry; stepsBefore: number } | null;
   /** Opens the timeline at a command's row. */
@@ -210,111 +205,120 @@ export function SessionFailure({
       })
       .catch(() => setFailure('Could not copy: the browser did not allow it'));
   };
+  const label = (text: string) => <p className="m-0 text-xs leading-4 text-text-muted">{text}</p>;
   return (
     <section aria-label="Why it failed">
-      <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between' }}>
-        {sectionHead('Why it failed')}
-        {data && (
-          <Btn
-            variant="secondary"
-            size="sm"
-            icon={<IconCopy size={14} />}
-            onClick={copy}
-            title="Copy the category, reason, first failed command and likely cause as text"
-          >
-            {copied ? 'Copied' : 'Copy'}
-          </Btn>
-        )}
-      </div>
+      {sectionHead('Why it failed')}
       {failure && <FieldError>{failure}</FieldError>}
       {!data && !failure && <Skeleton height={20} />}
       {data && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-            <Status tone="error" size="sm">
-              {runbook ? runbook.label : 'Filing…'}
-            </Status>
-            {data.reason && (
-              <span style={{ color: 'var(--text-secondary)', overflowWrap: 'anywhere' }}>
-                {data.reason}
-              </span>
+        <div
+          className={`grid gap-6 p-4 sm:p-5 ${shot ? 'md:grid-cols-[minmax(0,1fr)_168px]' : ''} ${CARD}`}
+        >
+          <div className="flex min-w-0 flex-col gap-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0">
+                {label('Category')}
+                <p className="m-0 mt-0.5 flex flex-wrap items-baseline gap-x-2.5">
+                  <span className="text-sm leading-5 font-semibold text-ink">
+                    {runbook ? runbook.label : 'Filing…'}
+                  </span>
+                  {data.category && (
+                    <code className="mono text-[13px] text-text-muted">{data.category}</code>
+                  )}
+                </p>
+                {data.reason && (
+                  <p className="m-0 mt-1 text-[13px] leading-5 text-text-secondary [overflow-wrap:anywhere]">
+                    {data.reason}
+                  </p>
+                )}
+              </div>
+              <Btn
+                variant="secondary"
+                size="sm"
+                icon={<IconCopy size={14} />}
+                onClick={copy}
+                title="Copy the category, reason, first failed command and likely cause as text"
+              >
+                {copied ? 'Copied' : 'Copy'}
+              </Btn>
+            </div>
+
+            {firstFailed && (
+              <div>
+                {label('First failed command')}
+                <p className="mono m-0 mt-1.5 rounded-control bg-inset px-3 py-2.5 text-[13px] leading-5 whitespace-pre-wrap text-ink [overflow-wrap:anywhere]">
+                  <span className="text-text-muted">#{firstFailed.seq}</span>{' '}
+                  <span className="font-medium">{firstFailed.name}</span>
+                  {firstFailed.detail && (
+                    <span className="text-text-secondary"> {firstFailed.detail}</span>
+                  )}{' '}
+                  <span className="text-text-muted">→</span>{' '}
+                  <span className="text-state-error-text">
+                    {[firstFailed.status ?? '—', firstFailed.error].filter(Boolean).join(' ')}
+                    {firstFailed.message ? `: ${firstFailed.message}` : ''}
+                  </span>
+                </p>
+                {commandEvidence}
+              </div>
+            )}
+
+            {lastNoEffect && (
+              <p className="m-0 text-[13px] leading-5 text-text-secondary">
+                <IconAlert size={12} style={{ marginRight: 4, verticalAlign: '-1px' }} />
+                Last action with no effect:{' '}
+                <button
+                  type="button"
+                  className="mono cursor-pointer text-inherit underline"
+                  onClick={() => onShowStep?.(lastNoEffect.entry.id)}
+                >
+                  step {lastNoEffect.entry.seq}, {lastNoEffect.entry.name}
+                </button>
+                , {lastNoEffect.stepsBefore} {lastNoEffect.stepsBefore === 1 ? 'step' : 'steps'}{' '}
+                before the failure
+              </p>
+            )}
+
+            {(runbook || data.diagnosis === 'on') && (
+              <div className="flex flex-col gap-4 border-t border-line pt-5">
+                {data.diagnosis === 'on' && (
+                  <div>
+                    <h4 className="m-0 text-sm leading-5 font-semibold text-ink">Likely cause</h4>
+                    {/* Plain text: it quotes the test's own reason and locators. */}
+                    <p className="m-0 mt-1 max-w-[65ch] text-sm leading-5 whitespace-pre-wrap text-text-secondary [overflow-wrap:anywhere]">
+                      {data.analysis ?? 'Being worked out…'}
+                    </p>
+                    <p className="m-0 mt-1 text-xs leading-4 text-text-muted">
+                      From an AI model; check it against the evidence.
+                    </p>
+                  </div>
+                )}
+                {runbook && (
+                  <div>
+                    <h4 className="m-0 text-sm leading-5 font-semibold text-ink">Next steps</h4>
+                    <p className="m-0 mt-1 text-sm leading-5 text-text-secondary">
+                      {runbook.means}
+                    </p>
+                    <ol className="m-0 mt-1.5 flex list-none flex-col gap-1 p-0 text-sm leading-5 text-text-secondary">
+                      {runbook.steps.map((step, i) => (
+                        <li key={step} className="flex gap-2">
+                          <span className="tabnum text-text-muted">{i + 1}</span>
+                          <span>{step}</span>
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
+                )}
+              </div>
+            )}
+            {data.diagnosis === 'off' && (
+              <p className="m-0 text-xs leading-4 text-text-muted">
+                No likely cause: AI analysis is off. An organisation admin can turn it on in AI
+                settings, which sends the failure&apos;s reason and command names, secrets removed.
+              </p>
             )}
           </div>
-          {firstFailed && (
-            <div>
-              <div style={{ fontWeight: 600, fontSize: 13, margin: '4px 0' }}>
-                First failed command
-              </div>
-              <p
-                className="mono"
-                style={{
-                  margin: 0,
-                  fontSize: 12,
-                  lineHeight: '18px',
-                  padding: '8px 10px',
-                  borderRadius: 6,
-                  background: 'var(--surface-inset)',
-                  color: 'var(--text-secondary)',
-                  overflowWrap: 'anywhere',
-                  whiteSpace: 'pre-wrap',
-                }}
-              >
-                {commandLine(firstFailed)}
-              </p>
-              {commandEvidence}
-            </div>
-          )}
-          {lastNoEffect && (
-            <p style={{ margin: 0, color: 'var(--text-secondary)' }}>
-              <IconAlert size={12} style={{ marginRight: 4, verticalAlign: '-1px' }} />
-              Last action with no effect:{' '}
-              <button
-                type="button"
-                className="mono"
-                onClick={() => onShowStep?.(lastNoEffect.entry.id)}
-                style={{ textDecoration: 'underline', cursor: 'pointer', color: 'inherit' }}
-              >
-                step {lastNoEffect.entry.seq}, {lastNoEffect.entry.name}
-              </button>
-              , {lastNoEffect.stepsBefore} {lastNoEffect.stepsBefore === 1 ? 'step' : 'steps'}{' '}
-              before the failure
-            </p>
-          )}
-          {runbook && (
-            <div>
-              <p style={{ margin: '0 0 4px' }}>{runbook.means}</p>
-              <ol
-                style={{
-                  margin: 0,
-                  paddingLeft: 20,
-                  listStyle: 'decimal',
-                  color: 'var(--text-secondary)',
-                }}
-              >
-                {runbook.steps.map((s) => (
-                  <li key={s}>{s}</li>
-                ))}
-              </ol>
-            </div>
-          )}
-          {data.diagnosis === 'on' && (
-            <div>
-              <div style={{ fontWeight: 600, fontSize: 13, margin: '4px 0' }}>Likely cause</div>
-              {/* Plain text: it quotes the test's own reason and locators. */}
-              <p style={{ margin: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-                {data.analysis ?? 'Being worked out…'}
-              </p>
-              <p style={{ margin: '4px 0 0', color: 'var(--text-muted)', fontSize: 12 }}>
-                From an AI model; check it against the evidence below.
-              </p>
-            </div>
-          )}
-          {data.diagnosis === 'off' && (
-            <p style={{ margin: '4px 0 0', color: 'var(--text-muted)', fontSize: 12 }}>
-              No likely cause: AI analysis is off. An organisation admin can turn it on in AI
-              settings, which sends the failure&apos;s reason and command names, secrets removed.
-            </p>
-          )}
+          {shot && <div>{shot}</div>}
         </div>
       )}
     </section>
@@ -332,13 +336,21 @@ export function BugReportButtons({ sessionId }: { sessionId: string }) {
       .finally(() => setBusy(null));
   };
   return (
-    <section aria-label="Bug report">
-      {sectionHead('Bug report', 'One ZIP to attach to a ticket')}
-      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+    <section
+      aria-label="Bug report"
+      className={`flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-5 ${CARD}`}
+    >
+      <div className="min-w-0">
+        <h3 className="m-0 text-sm leading-5 font-semibold text-ink">Bug report</h3>
+        <p className="m-0 text-[13px] leading-5 text-text-muted">
+          One ZIP to attach to a ticket: commands, logs, screenshots, recording and network.
+        </p>
+      </div>
+      <div className="flex flex-wrap gap-2">
         <Btn
           variant="outline"
           size="sm"
-          icon={<IconDownload size={16} />}
+          icon={<IconDownload size={14} />}
           disabled={busy !== null}
           onClick={() => run('full')}
         >
@@ -347,14 +359,18 @@ export function BugReportButtons({ sessionId }: { sessionId: string }) {
         <Btn
           variant="outline"
           size="sm"
-          icon={<IconDownload size={16} />}
+          icon={<IconDownload size={14} />}
           disabled={busy !== null}
           onClick={() => run('slice')}
         >
           {busy === 'slice' ? 'Building…' : 'Last 60 s'}
         </Btn>
       </div>
-      {error && <FieldError>{error}</FieldError>}
+      {error && (
+        <div className="w-full">
+          <FieldError>{error}</FieldError>
+        </div>
+      )}
     </section>
   );
 }
