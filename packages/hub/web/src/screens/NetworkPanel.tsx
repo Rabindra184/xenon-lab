@@ -6,15 +6,17 @@
 // `devices:control` sees the section, as only they may read a capture.
 
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import {
   Btn,
   EmptyState,
   FieldError,
+  IconCopy,
   IconDownload,
-  Input,
   IconSearch,
+  IconX,
+  Input,
   Status,
-  Toggle,
 } from '../primitives';
 import type { StateTone } from '../primitives';
 import {
@@ -25,7 +27,7 @@ import {
   fetchSessionArtifacts,
   downloadCaptureCa,
 } from '../api';
-import { toast } from '../toast';
+import { copyWithToast, toast } from '../toast';
 import type { SessionArtifact } from '../types';
 import {
   TIMING_PHASES,
@@ -36,8 +38,8 @@ import {
   mergeHarRows,
   visibleRows,
 } from '../har';
-import type { HarRow, HarTimings } from '../har';
-import { formatSize, sectionHead } from './SessionEvidence';
+import type { HarHeader, HarRow, HarTimings } from '../har';
+import { CARD, formatSize, sectionHead } from './SessionEvidence';
 import { useMe } from '../LoginGate';
 
 /** Rows drawn at once; a filter narrows a longer capture. */
@@ -45,7 +47,13 @@ const MAX_ROWS = 500;
 /** A body longer than this is cut when shown (it is whole in the downloaded file). */
 const MAX_BODY_CHARS = 20_000;
 
-const statusTone = (r: HarRow): StateTone =>
+/** A failed exchange's tone is never ok or grey: its dot, word and row edge agree. */
+const statusTone = (r: HarRow): StateTone => {
+  const tone = codeTone(r);
+  return harFailed(r) && (tone === 'ok' || tone === 'off') ? 'error' : tone;
+};
+
+const codeTone = (r: HarRow): StateTone =>
   // A working pass-through tunnel is grey (content not seen), a refusal a warning.
   r.passthrough && !r.failure
     ? 'off'
@@ -262,6 +270,19 @@ export function NetworkPanel({ sessionId, running }: { sessionId: string; runnin
     () => (current ?? []).filter((r) => (!onlyFailed || harFailed(r)) && harMatches(r, q)),
     [current, onlyFailed, q],
   );
+  const drawn = useMemo(() => visibleRows(shown, MAX_ROWS, rows === null), [shown, rows]);
+  // The drawn rows' span on the capture's clock, for the timing bars (a waterfall).
+  const span = useMemo(() => {
+    let from = Infinity;
+    let to = -Infinity;
+    for (const r of drawn) {
+      const at = r.startedAt ? Date.parse(r.startedAt) : NaN;
+      if (!Number.isFinite(at) || r.timeMs === null || r.open) continue;
+      from = Math.min(from, at);
+      to = Math.max(to, at + r.timeMs);
+    }
+    return from < to ? { from, ms: to - from } : null;
+  }, [drawn]);
 
   // Nothing to say when the session captured nothing, or the viewer may not read captures.
   if (!allowed) return null;
@@ -284,231 +305,442 @@ export function NetworkPanel({ sessionId, running }: { sessionId: string; runnin
   if (!capture && live !== 'unsupported' && current === null) {
     return (
       <section aria-label="Network traffic">
-        {sectionHead('Network traffic')}
-        <EmptyState
-          compact
-          title={running ? 'No traffic captured yet' : 'No traffic captured'}
-          note={
-            <>
-              Only a session started with <span className="mono">xenon:networkCapture</span> records
-              its requests. To read HTTPS from a debug build, have it trust the capture CA.
-            </>
-          }
-          action={caButton}
-        />
+        {sectionHead('Network')}
+        <div className={CARD}>
+          <EmptyState
+            compact
+            title={running ? 'No traffic captured yet' : 'No traffic captured'}
+            note={
+              <>
+                Only a session started with <span className="mono">xenon:networkCapture</span>{' '}
+                records its requests. To read HTTPS from a debug build, have it trust the capture
+                CA.
+              </>
+            }
+            action={caButton}
+          />
+        </div>
       </section>
     );
   }
   const failedCount = (current ?? []).filter(harFailed).length;
+  // Response bodies only: request bodies and headers are not counted, and some rows say no size.
+  const sized = (current ?? []).filter((r) => r.size !== null);
+  const bodyBytes = sized.reduce((n, r) => n + (r.size ?? 0), 0);
+  const downloadButton = capture && (
+    <Btn variant="secondary" size="sm" icon={<IconDownload size={14} />} onClick={download}>
+      Download HAR
+    </Btn>
+  );
+  const showButton = capture && !rows && (
+    <Btn variant="secondary" size="sm" onClick={() => void show()} disabled={loading}>
+      {loading ? 'Reading…' : following ? 'Show the full capture' : 'Show requests'}
+    </Btn>
+  );
+  // The selected row is looked up each render (a live row is replaced in place as it changes),
+  // among the rows drawn: a request the filter hides shows no detail, beside the table or below.
+  const selected = open === null ? null : (drawn.find((r) => rowKey(r) === open) ?? null);
+  const detailOf = (r: HarRow) => {
+    const detail = r.id && rows === null ? details[r.id] : undefined;
+    return {
+      r: detail && detail !== 'gone' ? detail : r,
+      note:
+        detail === null
+          ? 'Reading the bodies…'
+          : detail === 'gone'
+            ? 'The Node no longer holds this request; its bodies are in the capture when the session ends.'
+            : detail?.bodiesOmitted
+              ? 'The bodies are too large to show live; they are in the capture when the session ends.'
+              : null,
+    };
+  };
+  // The detail beside the table takes the type column's room; the type is in its headers.
+  const typeCol = selected ? '[@container(min-width:900px)]:hidden' : '';
+  const segment = (failedOnly: boolean, label: string) => (
+    <button
+      type="button"
+      aria-pressed={onlyFailed === failedOnly}
+      onClick={() => setOnlyFailed(failedOnly)}
+      className={`h-7 px-2.5 rounded text-[13px] whitespace-nowrap transition-colors duration-150 ease-out ${
+        onlyFailed === failedOnly
+          ? 'bg-raised text-ink font-medium'
+          : 'text-text-secondary hover:text-ink'
+      }`}
+      style={onlyFailed === failedOnly ? { boxShadow: '0 0 0 1px var(--line-control)' } : undefined}
+    >
+      {label}
+    </button>
+  );
 
   return (
     <section aria-label="Network traffic">
       {sectionHead(
-        'Network traffic',
+        'Network',
         current
-          ? `${current.length} ${current.length === 1 ? 'request' : 'requests'} · ${failedCount} failed`
+          ? [
+              `${current.length} ${current.length === 1 ? 'request' : 'requests'}`,
+              `${failedCount} failed`,
+              sized.length > 0 && `${formatSize(bodyBytes)} of response bodies`,
+            ]
+              .filter(Boolean)
+              .join(' · ')
           : capture
             ? `${formatSize(capture.size)} captured`
             : 'Shown when the session ends',
+        (following && running && live === 'live') || current ? (
+          <>
+            {following && running && live === 'live' && (
+              <Status tone="ok" size="sm">
+                Live
+              </Status>
+            )}
+            {current && (
+              <>
+                <div className="w-full sm:w-72">
+                  <Input
+                    placeholder="Filter by method, URL, status or type"
+                    icon={<IconSearch size={14} style={{ color: 'var(--text-muted)' }} />}
+                    value={q}
+                    onChange={(e) => setQ(e.target.value)}
+                    style={{ width: '100%' }}
+                  />
+                </div>
+                <div
+                  role="group"
+                  aria-label="Requests shown"
+                  className="inline-flex items-center gap-0.5 p-0.5 rounded-control border border-line bg-inset"
+                >
+                  {segment(false, 'All')}
+                  {segment(true, 'Failed')}
+                </div>
+              </>
+            )}
+          </>
+        ) : undefined,
       )}
-      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-        {following && running && live === 'live' && (
-          <Status tone="ok" size="sm">
-            Live
-          </Status>
+      <div className="flex flex-col gap-3">
+        {live === 'unsupported' && !rows && (
+          <p className="m-0 text-[13px] leading-5 text-text-muted">
+            This device&apos;s Node cannot show traffic while the session runs. The capture appears
+            here when the session ends.
+          </p>
         )}
-        {capture && !rows && (
-          <Btn variant="secondary" size="sm" onClick={() => void show()} disabled={loading}>
-            {loading ? 'Reading…' : following ? 'Show the full capture' : 'Show requests'}
-          </Btn>
+        {following && dropped > 0 && (
+          <p className="m-0 text-xs leading-4 text-text-muted">
+            {dropped} {dropped === 1 ? 'request was' : 'requests were'} dropped from the Node&apos;s
+            buffer before they could be shown.
+          </p>
+        )}
+        {error && <FieldError>{error}</FieldError>}
+        {current === null && (
+          <div className={`${CARD} flex flex-wrap items-center gap-2 px-4 py-3`}>
+            <p className="m-0 mr-auto text-[13px] leading-5 text-text-secondary">
+              {capture
+                ? 'Read the capture to list its requests, or download the HAR.'
+                : 'No capture yet.'}
+            </p>
+            {showButton}
+            {caButton}
+            {downloadButton}
+          </div>
         )}
         {current && (
-          <>
-            <Input
-              placeholder="Filter by method, URL, status or type"
-              icon={<IconSearch size={14} />}
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              style={{ flex: '1 1 240px', maxWidth: 360 }}
-            />
-            <Toggle checked={onlyFailed} onChange={setOnlyFailed} label="Failed only" />
-          </>
+          // Above the table, not under it: a capture may run to hundreds of rows.
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {showButton}
+            {caButton}
+            {downloadButton}
+          </div>
         )}
-        <span style={{ marginLeft: 'auto', display: 'inline-flex', gap: 4 }}>
-          {caButton}
-          {capture && (
-            <Btn variant="secondary" size="sm" icon={<IconDownload size={14} />} onClick={download}>
-              Download HAR
-            </Btn>
-          )}
-        </span>
+        {current && (
+          // The panel's own width, not the window's, decides whether the detail fits beside the
+          // table: the panel is narrower than the window until it is widened.
+          <div className="[container-type:inline-size]">
+            <div className="flex items-start gap-4">
+              <div className={`${CARD} min-w-0 flex-1 overflow-hidden`}>
+                {current.length === 0 ? (
+                  <p className="m-0 px-4 py-6 text-[13px] leading-5 text-text-muted">
+                    {rows ? 'The capture holds no requests.' : 'No requests yet.'}
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="ds-table">
+                      <thead>
+                        <tr>
+                          <th scope="col">Method</th>
+                          <th scope="col">URL</th>
+                          <th scope="col">Status</th>
+                          <th scope="col" className={`hidden sm:table-cell ${typeCol}`}>
+                            Type
+                          </th>
+                          <th scope="col" className="num hidden sm:table-cell">
+                            Size
+                          </th>
+                          <th scope="col" className="num hidden sm:table-cell">
+                            Time
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {drawn.map((r) => {
+                          const key = rowKey(r);
+                          const on = open === key;
+                          const tone = statusTone(r);
+                          const failed = harFailed(r);
+                          const edge = failed ? (tone === 'warn' ? 'warn' : 'error') : undefined;
+                          const sel = on ? 'bg-inset' : '';
+                          const at = r.startedAt ? Date.parse(r.startedAt) : NaN;
+                          const bar =
+                            span && Number.isFinite(at) && r.timeMs !== null && !r.open
+                              ? {
+                                  left: `${((at - span.from) / span.ms) * 100}%`,
+                                  width: `max(2px, ${(r.timeMs / span.ms) * 100}%)`,
+                                }
+                              : null;
+                          const { r: shownRow, note } = detailOf(r);
+                          return (
+                            <Fragment key={key}>
+                              <tr
+                                data-tone={edge}
+                                onClick={() => toggle(r)}
+                                style={{ cursor: 'pointer' }}
+                              >
+                                <td className={`whitespace-nowrap ${sel}`}>
+                                  <button
+                                    type="button"
+                                    className="mono text-ink"
+                                    aria-expanded={on}
+                                    aria-label={`${on ? 'Hide' : 'Show'} details of ${r.method} ${r.url}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      toggle(r);
+                                    }}
+                                  >
+                                    {r.method}
+                                  </button>
+                                </td>
+                                <td className={`mono w-full max-w-0 ${sel}`}>
+                                  <div className="truncate" title={r.url}>
+                                    <span className="text-text-muted">{r.host}</span>
+                                    <span className="text-ink">{r.path}</span>
+                                  </div>
+                                </td>
+                                <td className={`whitespace-nowrap ${sel}`}>
+                                  <Status
+                                    tone={tone}
+                                    size="sm"
+                                    style={{
+                                      fontSize: 13,
+                                      lineHeight: '20px',
+                                      ...(edge ? { color: `var(--state-${edge}-text)` } : {}),
+                                    }}
+                                  >
+                                    {statusWord(r)}
+                                  </Status>
+                                </td>
+                                <td
+                                  className={`hidden sm:table-cell whitespace-nowrap ${typeCol} ${sel}`}
+                                  title={r.mimeType || undefined}
+                                >
+                                  {r.mimeType || '—'}
+                                </td>
+                                <td className={`num hidden sm:table-cell whitespace-nowrap ${sel}`}>
+                                  {r.size === null ? '—' : formatSize(r.size)}
+                                </td>
+                                <td className={`num hidden sm:table-cell ${sel}`}>
+                                  <span className="inline-flex items-center justify-end gap-2">
+                                    <span
+                                      aria-hidden="true"
+                                      className="relative hidden h-1.5 w-20 overflow-hidden rounded-full bg-inset lg:block"
+                                    >
+                                      {bar && (
+                                        <span
+                                          className="absolute inset-y-0 rounded-full"
+                                          style={{
+                                            ...bar,
+                                            background: edge
+                                              ? `var(--state-${edge})`
+                                              : 'var(--text-faint)',
+                                          }}
+                                        />
+                                      )}
+                                    </span>
+                                    <span className="min-w-[3.5rem] whitespace-nowrap">
+                                      {r.timeMs === null || r.open
+                                        ? '—'
+                                        : `${Math.round(r.timeMs)} ms`}
+                                    </span>
+                                  </span>
+                                </td>
+                              </tr>
+                              {on && (
+                                // Below the row while the panel is narrow; beside the table
+                                // (the aside below) once it has room.
+                                <tr className="[@container(min-width:900px)]:hidden">
+                                  <td colSpan={6} className="!bg-raised !p-0">
+                                    <ExchangeDetail
+                                      r={shownRow}
+                                      note={note}
+                                      onClose={() => setOpen(null)}
+                                    />
+                                  </td>
+                                </tr>
+                              )}
+                            </Fragment>
+                          );
+                        })}
+                        {shown.length === 0 && (
+                          <tr>
+                            <td colSpan={6} className="text-text-muted">
+                              No request matches the filter.
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                {(shown.length > MAX_ROWS ||
+                  (shown.length > 0 && shown.length < current.length)) && (
+                  <p className="m-0 border-t border-line px-4 py-2.5 text-xs leading-4 text-text-muted tabnum">
+                    {shown.length > MAX_ROWS
+                      ? `Showing the ${rows === null ? 'newest' : 'first'} ${MAX_ROWS} of ${shown.length}. Filter to narrow them down.`
+                      : `Showing ${shown.length} of ${current.length}`}
+                  </p>
+                )}
+              </div>
+              {selected && (
+                <aside
+                  aria-label="Request details"
+                  className={`${CARD} hidden w-[320px] flex-none self-start sticky top-0 max-h-[calc(100vh-12rem)] overflow-y-auto [@container(min-width:900px)]:block`}
+                >
+                  <ExchangeDetail {...detailOf(selected)} onClose={() => setOpen(null)} />
+                </aside>
+              )}
+            </div>
+          </div>
+        )}
       </div>
-      {live === 'unsupported' && !rows && (
-        <p style={{ color: 'var(--text-muted)', margin: '8px 0 0' }}>
-          This device&apos;s Node cannot show traffic while the session runs. The capture appears
-          here when the session ends.
-        </p>
-      )}
-      {following && dropped > 0 && (
-        <p style={{ color: 'var(--text-muted)', margin: '8px 0 0', fontSize: 12 }}>
-          {dropped} {dropped === 1 ? 'request was' : 'requests were'} dropped from the Node&apos;s
-          buffer before they could be shown.
-        </p>
-      )}
-      {error && (
-        <div style={{ marginTop: 8 }}>
-          <FieldError>{error}</FieldError>
-        </div>
-      )}
-      {current && current.length === 0 && (
-        <p style={{ color: 'var(--text-muted)', margin: '8px 0 0' }}>
-          {rows ? 'The capture holds no requests.' : 'No requests yet.'}
-        </p>
-      )}
-      {current && current.length > 0 && (
-        <div
-          style={{
-            marginTop: 8,
-            overflowX: 'auto',
-            border: '1px solid var(--line)',
-            borderRadius: 6,
-          }}
-        >
-          <table className="ds-table">
-            <thead>
-              <tr>
-                <th scope="col">Status</th>
-                <th scope="col">Method</th>
-                <th scope="col">URL</th>
-                <th scope="col">Type</th>
-                <th scope="col" className="num">
-                  Size
-                </th>
-                <th scope="col" className="num">
-                  Time
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {visibleRows(shown, MAX_ROWS, rows === null).map((r) => {
-                const key = rowKey(r);
-                const detail = r.id && rows === null ? details[r.id] : undefined;
-                return (
-                  <Fragment key={key}>
-                    <tr onClick={() => toggle(r)} style={{ cursor: 'pointer' }}>
-                      <td style={{ whiteSpace: 'nowrap' }}>
-                        <button
-                          type="button"
-                          aria-expanded={open === key}
-                          aria-label={`${open === key ? 'Hide' : 'Show'} details of ${r.method} ${r.url}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            toggle(r);
-                          }}
-                        >
-                          <Status tone={statusTone(r)} size="sm">
-                            {r.passthrough && !r.failure
-                              ? r.open
-                                ? 'Open tunnel'
-                                : 'Passed through'
-                              : r.failure === 'not_decrypted'
-                                ? 'Not decrypted'
-                                : r.status === 0
-                                  ? 'No response'
-                                  : r.status}
-                          </Status>
-                        </button>
-                      </td>
-                      <td className="mono">{r.method}</td>
-                      <td className="mono" style={{ maxWidth: 520, wordBreak: 'break-all' }}>
-                        <span style={{ color: 'var(--text-muted)' }}>{r.host}</span>
-                        <span className="primary">{r.path}</span>
-                      </td>
-                      <td style={{ whiteSpace: 'nowrap' }}>{r.mimeType || '—'}</td>
-                      <td className="num">{r.size === null ? '—' : formatSize(r.size)}</td>
-                      <td className="num">
-                        {r.timeMs === null || r.open ? '—' : `${Math.round(r.timeMs)} ms`}
-                      </td>
-                    </tr>
-                    {open === key && (
-                      <tr>
-                        <td colSpan={6} style={{ background: 'var(--surface-inset)' }}>
-                          <ExchangeDetail
-                            r={detail && detail !== 'gone' ? detail : r}
-                            note={
-                              detail === null
-                                ? 'Reading the bodies…'
-                                : detail === 'gone'
-                                  ? 'The Node no longer holds this request; its bodies are in the capture when the session ends.'
-                                  : detail?.bodiesOmitted
-                                    ? 'The bodies are too large to show live; they are in the capture when the session ends.'
-                                    : null
-                            }
-                          />
-                        </td>
-                      </tr>
-                    )}
-                  </Fragment>
-                );
-              })}
-            </tbody>
-          </table>
-          {shown.length > MAX_ROWS && (
-            <p style={{ color: 'var(--text-muted)', margin: 8, fontSize: 12 }}>
-              Showing the {rows === null ? 'newest' : 'first'} {MAX_ROWS} of {shown.length}. Filter
-              to narrow them down.
-            </p>
-          )}
-          {shown.length === 0 && (
-            <p style={{ color: 'var(--text-muted)', margin: 8 }}>No request matches the filter.</p>
-          )}
-        </div>
-      )}
     </section>
   );
 }
 
+/** What the status cell says: the code, or why there is none. */
+const statusWord = (r: HarRow) =>
+  r.passthrough && !r.failure
+    ? r.open
+      ? 'Open tunnel'
+      : 'Passed through'
+    : r.failure === 'not_decrypted'
+      ? 'Not decrypted'
+      : r.status === 0
+        ? 'No response'
+        : r.status;
+
+/** The value the Node writes in place of a credential header (crates/xenon-node/src/capture.rs). */
+const REDACTED = '[redacted]';
+
 /** Headers, bodies and timings of one exchange. The Node redacted credentials when it captured them. */
-function ExchangeDetail({ r, note }: { r: HarRow; note: string | null }) {
-  const block = (title: string, body: string | null) =>
-    body ? (
+function ExchangeDetail({
+  r,
+  note,
+  onClose,
+}: {
+  r: HarRow;
+  note: string | null;
+  onClose: () => void;
+}) {
+  const tone = statusTone(r);
+  const failed = harFailed(r);
+  const edge = failed ? (tone === 'warn' ? 'warn' : 'error') : null;
+  const word = statusWord(r);
+  const heading = (title: string, action?: ReactNode) => (
+    <div className="flex items-center justify-between gap-2">
+      <h4 className="m-0 text-sm leading-5 font-semibold text-ink">{title}</h4>
+      {action}
+    </div>
+  );
+  const body = (title: string, text: string | null) =>
+    text ? (
       <div>
-        <div style={{ fontWeight: 500, margin: '8px 0 4px' }}>{title}</div>
+        {heading(
+          title,
+          <Btn
+            size="sm"
+            icon={<IconCopy size={14} />}
+            title={`Copy the ${title.toLowerCase()}`}
+            onClick={() => void copyWithToast(text, `the ${title.toLowerCase()}`)}
+          />,
+        )}
         <pre
-          className="mono"
-          style={{
-            margin: 0,
-            fontSize: 12,
-            lineHeight: '18px',
-            whiteSpace: 'pre-wrap',
-            wordBreak: 'break-all',
-            maxHeight: 240,
-            overflow: 'auto',
-          }}
+          className="mono m-0 mt-1.5 max-h-56 overflow-auto rounded-control bg-inset px-3 py-2.5 text-xs leading-[18px] text-ink"
+          style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}
         >
-          {body.length > MAX_BODY_CHARS
-            ? `${body.slice(0, MAX_BODY_CHARS)}\n… cut at ${MAX_BODY_CHARS.toLocaleString()} characters`
-            : body}
+          {text.length > MAX_BODY_CHARS
+            ? `${text.slice(0, MAX_BODY_CHARS)}\n… cut at ${MAX_BODY_CHARS.toLocaleString()} characters`
+            : text}
         </pre>
       </div>
     ) : null;
-  const headerList = (h: { name: string; value: string }[]) =>
-    h.length ? h.map((x) => `${x.name}: ${x.value}`).join('\n') : null;
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 14 }}>
-      <div className="mono" style={{ wordBreak: 'break-all' }}>
-        {r.method} {r.url}
+  const headers = (title: string, h: HarHeader[]) =>
+    h.length ? (
+      <div>
+        {heading(title)}
+        <dl className="m-0 mt-1.5 grid grid-cols-[minmax(0,9rem)_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs leading-[18px]">
+          {h.map((x, i) => (
+            <Fragment key={i}>
+              <dt className="mono break-all text-text-muted">{x.name}</dt>
+              {x.value === REDACTED ? (
+                <dd className="m-0 text-text-muted">redacted</dd>
+              ) : (
+                <dd className="mono m-0 break-all text-ink">{x.value}</dd>
+              )}
+            </Fragment>
+          ))}
+        </dl>
       </div>
-      {r.comment && <div style={{ color: 'var(--text-muted)' }}>{r.comment}</div>}
-      {note && <div style={{ color: 'var(--text-muted)' }}>{note}</div>}
-      {r.timings && !r.open && <TimingBreakdown t={r.timings} />}
-      {block('Request headers', headerList(r.requestHeaders))}
-      {block('Request body', r.requestBody)}
-      {block(
-        `Response headers${r.statusText ? ` (${r.status} ${r.statusText})` : ''}`,
-        headerList(r.responseHeaders),
-      )}
-      {block('Response body', r.responseBody)}
+    ) : null;
+  return (
+    <div className="min-w-0">
+      <div className="flex items-start gap-2 border-b border-line px-4 py-3">
+        <div className="min-w-0 flex-1">
+          <p className="m-0 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] leading-5">
+            <span className="mono font-medium text-ink">{r.method}</span>
+            <Status
+              tone={tone}
+              size="sm"
+              style={{
+                fontSize: 13,
+                lineHeight: '20px',
+                ...(edge ? { color: `var(--state-${edge}-text)` } : {}),
+              }}
+            >
+              {word}
+              {typeof word === 'number' && r.statusText ? ` ${r.statusText}` : ''}
+            </Status>
+            {r.timeMs !== null && !r.open && (
+              <span className="tabnum text-text-muted">{Math.round(r.timeMs)} ms</span>
+            )}
+          </p>
+          <p className="mono m-0 mt-1 break-all text-xs leading-[18px] text-text-secondary">
+            {r.url}
+          </p>
+        </div>
+        <Btn size="sm" icon={<IconX size={16} />} title="Close details" onClick={onClose} />
+      </div>
+      <div className="flex flex-col gap-4 px-4 py-4">
+        {(r.comment || note) && (
+          <div className="flex flex-col gap-1 text-[13px] leading-5 text-text-muted">
+            {r.comment && <p className="m-0">{r.comment}</p>}
+            {note && <p className="m-0">{note}</p>}
+          </div>
+        )}
+        {r.timings && !r.open && <TimingBreakdown t={r.timings} />}
+        {headers('Request headers', r.requestHeaders)}
+        {body('Request body', r.requestBody)}
+        {headers('Response headers', r.responseHeaders)}
+        {body('Response body', r.responseBody)}
+      </div>
     </div>
   );
 }
@@ -525,7 +757,7 @@ function TimingBreakdown({ t }: { t: HarTimings }) {
     (t.dns ?? 0) + (t.connect ?? 0) + (t.send ?? 0) + (t.wait ?? 0) + (t.receive ?? 0) || 1;
   return (
     <div>
-      <div style={{ fontWeight: 500, margin: '8px 0 4px' }}>Timing</div>
+      <h4 className="m-0 mb-1.5 text-sm leading-5 font-semibold text-ink">Timing</h4>
       {/* A grid, not a table: it sits inside a .ds-table cell, whose row rules would apply. */}
       <dl
         aria-label="Timing"
