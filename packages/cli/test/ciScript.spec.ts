@@ -3,9 +3,10 @@
  */
 import { expect } from 'chai';
 import { spawn, spawnSync } from 'child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
+import { CI_MARKERS } from '../src/ciEnv';
 import { FakeServer, KEY } from './support/fakeHub';
 
 const V1 = '/xenon/api/v1';
@@ -232,6 +233,45 @@ describe('the CI step (ci/xenon-run.sh)', function () {
     const text = readFileSync(summary, 'utf8');
     expect(text).to.contain('t.fail0').and.not.to.contain('t.fail120');
     expect(text).to.contain('more on the build');
+  });
+
+  const infos = () => hub.calls('PUT', `${V1}/builds/info`);
+
+  it('asks for no build information outside a CI, and says nothing about it', async () => {
+    const r = await step('true');
+
+    expect(r.code, r.out).to.equal(0);
+    expect(infos()).to.have.length(0);
+    expect(r.out).not.to.match(/no CI environment|source was not stored|--help/);
+  });
+
+  it('sends the build information inside each CI the client reads', async () => {
+    for (const marker of CI_MARKERS) {
+      hub.seen.length = 0;
+      const r = await step('true', { [marker]: marker === 'JENKINS_URL' ? 'https://ci' : 'true' });
+
+      expect(r.code, `${marker}: ${r.out}`).to.equal(0);
+      expect(infos(), marker).to.have.length(1);
+    }
+  });
+
+  it('asks about the same CIs as the client', () => {
+    const guard = /\$\{GITHUB_ACTIONS:-\}[^\n]*\]/.exec(readFileSync(SCRIPT, 'utf8'));
+    const named = [...(guard?.[0] ?? '').matchAll(/\$\{([A-Z_]+):-\}/g)].map((m) => m[1]);
+
+    expect(named).to.deep.equal([...CI_MARKERS]);
+  });
+
+  it('hands the test command the key file as an absolute path', async () => {
+    writeFileSync(join(work, 'key'), KEY);
+    chmodSync(join(work, 'key'), 0o600);
+    const r = await step('printf %s "$XENON_API_KEY_FILE" > seen', {
+      XENON_API_KEY: '',
+      XENON_API_KEY_FILE: 'key',
+    });
+
+    expect(r.code, r.out).to.equal(0);
+    expect(readFileSync(join(work, 'seen'), 'utf8')).to.equal(join(realpathSync(work), 'key'));
   });
 
   it('refuses to start without a command', async () => {

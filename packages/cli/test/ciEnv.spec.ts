@@ -1,5 +1,7 @@
 import { expect } from 'chai';
-import { ciBuildInfo, ciBuildInfoChecked } from '../src/ciEnv';
+import { readFileSync } from 'fs';
+import { resolve } from 'path';
+import { CI_MARKERS, ciBuildInfo, ciBuildInfoChecked } from '../src/ciEnv';
 
 describe('ciBuildInfo', () => {
   it('reads GitHub Actions, with the pull request from refs/pull/<n>/merge', () => {
@@ -153,5 +155,14 @@ describe('ciBuildInfo', () => {
       ciBuildInfoChecked({ GITLAB_CI: 'true', CI_PIPELINE_URL: `https://x/${'a'.repeat(2000)}` })
         .dropped,
     ).to.deep.equal(['runUrl']);
+  });
+  it('names in CI_MARKERS each CI it reads, in the order it tries them', () => {
+    const source = readFileSync(resolve(__dirname, '../src/ciEnv.ts'), 'utf8');
+    const branches = [...source.matchAll(/^  if \(get\(env, '([A-Z_]+)'\)\)/gm)].map((m) => m[1]);
+
+    expect(branches).to.deep.equal([...CI_MARKERS]);
+    for (const marker of CI_MARKERS) {
+      expect(ciBuildInfo({ [marker]: 'x' }).provider, marker).to.be.a('string');
+    }
   });
 });
