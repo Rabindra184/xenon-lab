@@ -319,7 +319,8 @@ of the session's organisation may read it; `404` unknown or another organisation
 screenshotArtifactId, correlation: { appiumSessionId, tunnelId, tunnelRequestId, clientRequestId } }`.
 `kind` is `command` (a WebDriver command: `path` below `/session/:id`, `name` such as
 `find element`, `detail` the locator), `step` (`xenon: step`), `note` (a line the test wrote with
-`xenon: debug`, in `message`) or `status` (a test verdict or why the session ended). A step or note
+`xenon: debug`, in `message`; its level, when the test named one, in `detail`: `debug`, `info`,
+`warn` or `error`) or `status` (a test verdict or why the session ended). A step or note
 carries `status` and `error` only when it failed the test's command: a breached
 `xenon: assertPerformance` (`500`, `unknown error`), a refused `xenon: startRecording` /
 `stopRecording` (its reply's status and error), and a refused or failed `xenon: setNetworkProfile`

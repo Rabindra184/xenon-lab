@@ -79,3 +79,46 @@ export function partAt(
   const offset = Math.max(0, (t - Date.parse(parts[index]!.startedAt)) / 1000);
   return { index, offset };
 }
+
+/** The levels a test's own log line may carry (`xenon: debug`, `level`). */
+export const TEST_LOG_LEVELS = ['debug', 'info', 'warn', 'error'] as const;
+export type TestLogLevel = (typeof TEST_LOG_LEVELS)[number];
+
+/** A line the test wrote with `xenon: debug`. */
+export interface TestLogLine {
+  entry: TimelineEntry;
+  /** Null for a line that named no level (and every line from before levels). */
+  level: TestLogLevel | null;
+  /** The test open when it was written (`xenon: startTest`), if any. */
+  testCase: string | null;
+}
+
+const isTestLogNote = (e: TimelineEntry) => e.kind === 'note' && e.name === 'debug';
+
+const levelOf = (e: TimelineEntry): TestLogLevel | null =>
+  (TEST_LOG_LEVELS as readonly string[]).includes(e.detail ?? '')
+    ? (e.detail as TestLogLevel)
+    : null;
+
+/**
+ * Whether an entry belongs on the timeline among the commands. A test's `debug` and `info` lines
+ * are its log, read in the Logs tab; its warnings, errors and lines naming no level (as every
+ * line did before levels) stay on the timeline too.
+ */
+export const onTimeline = (e: TimelineEntry): boolean =>
+  !isTestLogNote(e) || !(levelOf(e) === 'debug' || levelOf(e) === 'info');
+
+/** Every line the test wrote, in order, each with its level and the test it was written in. */
+export function testLogLines(entries: TimelineEntry[]): TestLogLine[] {
+  const labels = testEntryLabels(entries);
+  const lines: TestLogLine[] = [];
+  let open: string | null = null;
+  for (const e of [...entries].sort((a, b) => a.seq - b.seq)) {
+    const label = labels.get(e.id);
+    if (label) open = label.phase === 'start' ? label.testCase : null;
+    else if (isTestLogNote(e) && e.message) {
+      lines.push({ entry: e, level: levelOf(e), testCase: open });
+    }
+  }
+  return lines;
+}

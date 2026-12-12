@@ -39,7 +39,14 @@ import { NetworkPanel } from './NetworkPanel';
 import { SessionPerformance } from './SessionPerformance';
 import { BugReportButtons, SessionFailure } from './SessionFailure';
 import { DeviceLogViewer } from './DeviceLogViewer';
-import { entryIndexAt, isVerdictEntry, testEntryLabels } from '../timelineModel';
+import {
+  entryIndexAt,
+  isVerdictEntry,
+  onTimeline,
+  testEntryLabels,
+  testLogLines,
+} from '../timelineModel';
+import { TestLogViewer } from './TestLogViewer';
 import { executionStages, type ExecutionStage, type StageState } from '../executionStages';
 import type { TestEntryLabel } from '../timelineModel';
 import { verdictOf } from '../testResultsModel';
@@ -99,13 +106,33 @@ const clock = (at: string, start: number) => {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 };
 
+/** A line the test wrote with `xenon: debug`: its level, if any, is in `detail`. */
+const testLogNote = (e: TimelineEntry) => e.kind === 'note' && e.name === 'debug';
+
+/** The Logs tab's open row when it is the test's own log, not a stored file. */
+const TEST_LOG = 'test-log';
+
 const failed = (e: TimelineEntry) =>
   (e.kind === 'command' && (e.status ?? 0) >= 400) || (isVerdictEntry(e) && e.name === 'failed');
 
 /** Result of one entry: a dot and a word, never color alone. */
 function Result({ entry, label }: { entry: TimelineEntry; label?: TestEntryLabel }) {
   if (entry.kind === 'step') return <span style={{ color: 'var(--text-muted)' }}>Step</span>;
-  if (entry.kind === 'note') return <span style={{ color: 'var(--text-muted)' }}>Note</span>;
+  if (entry.kind === 'note') {
+    // A test's log line names its level here; a warning or an error in its state's colour.
+    const level = testLogNote(entry) ? entry.detail : null;
+    const color =
+      level === 'error'
+        ? 'var(--state-error-text)'
+        : level === 'warn'
+          ? 'var(--state-warn-text)'
+          : 'var(--text-muted)';
+    return (
+      <span style={{ color }}>
+        {level === 'error' ? 'Error' : level === 'warn' ? 'Warning' : 'Note'}
+      </span>
+    );
+  }
   // A test's end carries that test's verdict, never the session's; a start has none.
   if (entry.kind === 'test') {
     if (label?.phase === 'end' && label.verdict) {
@@ -853,14 +880,19 @@ export function SessionEvidence({
     () =>
       (entries ?? []).filter(
         (e) =>
-          e.kind !== 'command' ||
-          (!onlyFailures && !onlyNoEffect) ||
-          (onlyFailures && failed(e)) ||
-          (onlyNoEffect && hasNoEffectFinding(e)),
+          // The test's debug and info lines are its log, in the Logs tab.
+          onTimeline(e) &&
+          (e.kind !== 'command' ||
+            (!onlyFailures && !onlyNoEffect) ||
+            (onlyFailures && failed(e)) ||
+            (onlyNoEffect && hasNoEffectFinding(e))),
       ),
     [entries, onlyFailures, onlyNoEffect],
   );
   const anyEffect = (entries ?? []).some((e) => e.effect);
+  const testLog = useMemo(() => testLogLines(entries ?? []), [entries]);
+  // The Logs tab's count: the stored files, and the test's own log when it wrote one.
+  const logCount = logs ? logs.length + (testLog.length > 0 ? 1 : 0) : undefined;
   useEffect(() => {
     if (!jumpTo || tab !== 'timeline' || entries === null) return;
     document.getElementById(`cmd-${jumpTo}`)?.scrollIntoView({ block: 'center' });
@@ -868,8 +900,10 @@ export function SessionEvidence({
   }, [jumpTo, tab, entries, shown]);
   // Over every entry, not the filtered ones: an end takes its test from the start before it.
   const labels = useMemo(() => testEntryLabels(entries ?? []), [entries]);
-  const atIndex = useMemo(() => entryIndexAt(entries ?? [], at ?? null), [entries, at]);
-  const atId = shownId ?? (entries && atIndex >= 0 ? entries[atIndex].id : null);
+  // The moment's row among those the timeline draws: a test's debug and info lines are not.
+  const drawn = useMemo(() => (entries ?? []).filter(onTimeline), [entries]);
+  const atIndex = useMemo(() => entryIndexAt(drawn, at ?? null), [drawn, at]);
+  const atId = shownId ?? (atIndex >= 0 ? drawn[atIndex].id : null);
   const atRow = useRef<HTMLTableRowElement>(null);
   // The moment's row is scrolled to when the timeline first loads, not on a running session's polls.
   const scrolledToAt = useRef(false);
@@ -938,7 +972,7 @@ export function SessionEvidence({
           count: crashes.length,
           alert: crashes.length === 1 ? 'crash' : 'crashes',
         }
-      : { key: 'logs', label: 'Logs', count: logs?.length },
+      : { key: 'logs', label: 'Logs', count: logCount },
     { key: 'network', label: 'Network' },
     { key: 'performance', label: 'Performance' },
   ];
@@ -1277,10 +1311,12 @@ export function SessionEvidence({
                                     >
                                       {e.kind === 'status' && e.name !== 'session ended'
                                         ? 'Test verdict'
-                                        : e.name}
+                                        : testLogNote(e)
+                                          ? 'Test log'
+                                          : e.name}
                                     </span>
                                   )}
-                                  {!label && e.detail && (
+                                  {!label && e.detail && !testLogNote(e) && (
                                     <span
                                       className="mono"
                                       style={{ color: 'var(--text-secondary)', marginLeft: 8 }}
@@ -1413,14 +1449,9 @@ export function SessionEvidence({
                 </section>
               )}
               <section aria-label="Logs">
-                {sectionHead(
-                  'Logs',
-                  logs && logs.length > 0
-                    ? `${logs.length} ${logs.length === 1 ? 'file' : 'files'} from the session`
-                    : undefined,
-                )}
+                {sectionHead('Logs', logCount ? `${logCount} from the session` : undefined)}
                 {logs === null && !failure && <Skeleton height={20} />}
-                {logs !== null && logs.length === 0 && (
+                {logs !== null && logCount === 0 && (
                   <EmptyState
                     compact
                     icon={IconTerm}
@@ -1432,11 +1463,47 @@ export function SessionEvidence({
                     }
                   />
                 )}
-                {logs !== null && logs.length > 0 && (
+                {logs !== null && !!logCount && (
                   <div className="flex flex-col gap-3">
                     <ul className={`m-0 list-none overflow-hidden p-0 ${CARD}`}>
+                      {testLog.length > 0 && (
+                        <li>
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2.5">
+                            <p className="m-0 min-w-0 flex-1 truncate text-[13px] leading-5">
+                              <span className="font-medium text-ink">Test log</span>
+                              <span className="text-text-faint"> · </span>
+                              <span className="tabnum text-text-muted">
+                                {testLog.length} {testLog.length === 1 ? 'line' : 'lines'} the test
+                                wrote
+                              </span>
+                            </p>
+                            <Btn
+                              variant="secondary"
+                              size="sm"
+                              aria-expanded={openLog === TEST_LOG}
+                              onClick={() => setOpenLog(openLog === TEST_LOG ? null : TEST_LOG)}
+                            >
+                              {openLog === TEST_LOG ? 'Hide' : 'Show'}
+                            </Btn>
+                          </div>
+                          {openLog === TEST_LOG && (
+                            <div className="border-t border-line px-4 pb-4 pt-3">
+                              <TestLogViewer
+                                lines={testLog}
+                                start={start}
+                                onShowInTimeline={showInTimeline}
+                              />
+                            </div>
+                          )}
+                        </li>
+                      )}
                       {logs.map((l, i) => (
-                        <li key={l.id} className={i > 0 ? 'border-t border-line' : undefined}>
+                        <li
+                          key={l.id}
+                          className={
+                            i > 0 || testLog.length > 0 ? 'border-t border-line' : undefined
+                          }
+                        >
                           <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2.5">
                             <p className="m-0 min-w-0 flex-1 truncate text-[13px] leading-5">
                               <span className="font-medium text-ink">
@@ -1482,6 +1549,14 @@ export function SessionEvidence({
                         </li>
                       ))}
                     </ul>
+                    {/* Only a session with a timeline (run through /wd/hub) can write one. */}
+                    {!running && !!entries?.length && testLog.length === 0 && (
+                      <p className="m-0 text-xs leading-4 text-text-muted">
+                        A test writes its own log here with{' '}
+                        <span className="mono">xenon: debug</span>, and a level of debug, info, warn
+                        or error.
+                      </p>
+                    )}
                     {!running && !logs.some((l) => isAppiumLog(l.name)) && (
                       <p className="m-0 text-xs leading-4 text-text-muted">
                         Appium&apos;s own log is kept when a session sets{' '}

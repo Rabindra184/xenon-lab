@@ -2,6 +2,7 @@ import { expect } from 'chai';
 import { visionCommandOf } from '../../src/automation/AutomationService';
 import {
   asksAppInstall,
+  debugLevel,
   emulatorOnlyScript,
   installsApp,
   pluginText,
@@ -319,6 +320,20 @@ describe('Execute commands written for the Xenon plugin', () => {
     }
     expect(xenonScript('{"script":"xenon: flyAway"}')).to.equal(null);
     expect(xenonScript('{"script":"xenon: debug; evil()"}')).to.equal(null);
+  });
+
+  it("reads a debug line's level, naming none as null and refusing an unknown word", () => {
+    expect(debugLevel(['Reached the payment screen'])).to.equal(null);
+    expect(debugLevel([{ message: 'x' }])).to.equal(null);
+    expect(debugLevel([{ message: 'x', level: '' }])).to.equal(null);
+    expect(debugLevel([{ message: 'x', level: 'debug' }])).to.equal('debug');
+    expect(debugLevel([{ message: 'x', level: ' INFO ' }])).to.equal('info');
+    expect(debugLevel([{ message: 'x', level: 'Warning' }])).to.equal('warn');
+    expect(debugLevel([{ message: 'x', level: 'error' }])).to.equal('error');
+    expect(debugLevel([{ message: 'x', level: 'fatal' }])).to.equal(undefined);
+    expect(debugLevel([{ message: 'x', level: 3 }])).to.equal(undefined);
+    // The level is a field of the one object, never a second argument.
+    expect(debugLevel(['x', 'error'])).to.equal(null);
   });
 
   it("answers the autowait commands itself, and the appium-wait-plugin's two names for them", () => {

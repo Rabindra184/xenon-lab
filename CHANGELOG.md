@@ -7,6 +7,12 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Added
 
+- **A test's own log on the session page.** `xenon: debug` takes an optional level
+  (`{ message, level }`: `debug`, `info`, `warn` or `error`; `warning` reads as `warn`, any other
+  word is refused), kept in the note's `detail`. The Logs tab lists every line the test wrote as a
+  Test log, with its time, level and the test it belongs to; `debug` and `info` lines leave the
+  Timeline, warnings, errors and lines naming no level stay on it. A line's text now goes through
+  the shared cleaner, so a NUL no longer loses the timeline batch it was in.
 - **AI agents can test the team's own app** (`xenon_list_apps`, INT-018, ADR-0030 amended). An
   agent could lease a phone and start a session over `/xenon/mcp`, but no tool named a build in
   the app library, so it could only drive apps already on the phone. The new tool lists the
