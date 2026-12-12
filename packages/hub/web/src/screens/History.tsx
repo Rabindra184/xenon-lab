@@ -548,6 +548,38 @@ function useLinkedRun(id: string | null, loaded: RunSession[], loading: boolean)
   };
 }
 
+/** How often an open running session's row is read again, to notice its end. */
+const OPEN_RUNNING_POLL_MS = 5_000;
+
+/**
+ * The open session as it is now: the list is read once, so a running session's row is read again
+ * (by id, as a link's is) until it ends, and the newer copy is used for the panel and its row.
+ * A list that has since been read again and holds the session ended wins.
+ */
+function useCurrentRun(open: RunSession | null): RunSession | null {
+  const [fresh, setFresh] = useState<RunSession | null>(null);
+  const current = open?.status === 'running' && fresh?.id === open.id ? fresh : open;
+  const runningId = current?.status === 'running' ? current.id : null;
+  useEffect(() => {
+    if (!runningId) return;
+    let live = true;
+    const timer = setInterval(() => {
+      fetchRunPage({ q: runningId, origin: 'all' }, null, 20)
+        .then((page) => {
+          const row = page.sessions.find((s) => s.id === runningId);
+          if (live && row) setFresh(row);
+        })
+        // A missed read is tried again at the next tick.
+        .catch(() => {});
+    }, OPEN_RUNNING_POLL_MS);
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
+  }, [runningId]);
+  return current;
+}
+
 function SessionTable({
   filter,
   onTag,
@@ -604,7 +636,7 @@ function SessionTable({
   // A linked session need not be on the loaded page (another period, filter or page): it is
   // looked up by id, through the same list and the same visibility.
   const linkedRun = useLinkedRun(linked ? openId : null, sessions, loading);
-  const open = sessions.find((s) => s.id === openId) ?? linkedRun.session;
+  const open = useCurrentRun(sessions.find((s) => s.id === openId) ?? linkedRun.session);
   // One this viewer cannot see, or that does not exist, shows the list without a panel, and the
   // address drops the id in place.
   useEffect(() => {
@@ -686,180 +718,182 @@ function SessionTable({
                 </tr>
               </thead>
               <tbody>
-                {sessions.map((s) => (
-                  <tr
-                    key={s.id}
-                    data-tone={rowTone(s)}
-                    style={openId === s.id ? { background: 'var(--surface-inset)' } : undefined}
-                  >
-                    <td style={{ maxWidth: 320 }}>
-                      {/* One line: a long name is cut, never the recording mark pushed under it. */}
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                        <button
-                          type="button"
-                          onClick={() => setOpenId(s.id)}
-                          className={s.name ? 'primary' : 'primary mono'}
-                          title={s.name ? `Open ${s.name}` : s.id}
-                          style={{ ...linkStyle, minWidth: 0, ...truncate }}
-                        >
-                          {titleOf(s)}
-                        </button>
-                        {s.origin === 'manual' && (
-                          <span
-                            title="Take control on the dashboard, kept by its tester"
-                            style={{ flex: 'none', fontSize: 12, color: 'var(--text-muted)' }}
+                {sessions
+                  .map((listed) => (open?.id === listed.id ? open : listed))
+                  .map((s) => (
+                    <tr
+                      key={s.id}
+                      data-tone={rowTone(s)}
+                      style={openId === s.id ? { background: 'var(--surface-inset)' } : undefined}
+                    >
+                      <td style={{ maxWidth: 320 }}>
+                        {/* One line: a long name is cut, never the recording mark pushed under it. */}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                          <button
+                            type="button"
+                            onClick={() => setOpenId(s.id)}
+                            className={s.name ? 'primary' : 'primary mono'}
+                            title={s.name ? `Open ${s.name}` : s.id}
+                            style={{ ...linkStyle, minWidth: 0, ...truncate }}
                           >
-                            Manual
-                          </span>
-                        )}
-                        {s.recording && (
-                          <span
-                            title="Recorded"
-                            aria-label="Recorded"
-                            role="img"
+                            {titleOf(s)}
+                          </button>
+                          {s.origin === 'manual' && (
+                            <span
+                              title="Take control on the dashboard, kept by its tester"
+                              style={{ flex: 'none', fontSize: 12, color: 'var(--text-muted)' }}
+                            >
+                              Manual
+                            </span>
+                          )}
+                          {s.recording && (
+                            <span
+                              title="Recorded"
+                              aria-label="Recorded"
+                              role="img"
+                              style={{
+                                flex: 'none',
+                                display: 'inline-flex',
+                                color: 'var(--text-muted)',
+                              }}
+                            >
+                              <IconVideo size={14} />
+                            </span>
+                          )}
+                        </div>
+                        {/* A failure has its own column on a wide screen; a manual session's end
+                          reason, and a failure on a narrow one, stay under the name. */}
+                        {s.failureReason && (
+                          <div
+                            title={s.failureReason}
+                            className={failureOf(s) ? 'lg:hidden' : undefined}
                             style={{
-                              flex: 'none',
-                              display: 'inline-flex',
+                              fontSize: 12,
                               color: 'var(--text-muted)',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
                             }}
                           >
-                            <IconVideo size={14} />
-                          </span>
+                            {s.failureReason}
+                          </div>
                         )}
-                      </div>
-                      {/* A failure has its own column on a wide screen; a manual session's end
-                          reason, and a failure on a narrow one, stay under the name. */}
-                      {s.failureReason && (
-                        <div
-                          title={s.failureReason}
-                          className={failureOf(s) ? 'lg:hidden' : undefined}
-                          style={{
-                            fontSize: 12,
-                            color: 'var(--text-muted)',
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          {s.failureReason}
-                        </div>
-                      )}
-                    </td>
-                    <td>
-                      {manualStatus(s) === 'Running' ? (
-                        <StatusBadge status="running" size="sm" />
-                      ) : manualStatus(s) === 'Ended' ? (
-                        // A manual session has no result: never passed or failed.
-                        <Status tone="off" size="sm">
-                          Ended
-                        </Status>
-                      ) : ['passed', 'failed', 'running'].includes(statusWord(s.status)) ? (
-                        <StatusBadge status={statusWord(s.status)} size="sm" />
-                      ) : (
-                        <Status tone="off" size="sm">
-                          <span title={s.status}>No verdict</span>
-                        </Status>
-                      )}
-                      {s.performance === 'breached' && (
-                        <div style={{ marginTop: 2 }}>
-                          <Status tone="warn" size="sm">
-                            <span title="Over its xenon:performanceThresholds">Over limit</span>
+                      </td>
+                      <td>
+                        {manualStatus(s) === 'Running' ? (
+                          <StatusBadge status="running" size="sm" />
+                        ) : manualStatus(s) === 'Ended' ? (
+                          // A manual session has no result: never passed or failed.
+                          <Status tone="off" size="sm">
+                            Ended
                           </Status>
-                        </div>
-                      )}
-                    </td>
-                    {anyFailure && (
-                      <td className="hidden lg:table-cell" style={{ maxWidth: 300 }}>
-                        <FailureCell session={s} />
-                      </td>
-                    )}
-                    {!hideBuild && (
-                      <td>
-                        {s.build ? (
-                          onBuild ? (
-                            <button
-                              type="button"
-                              onClick={() => onBuild(s.build!)}
-                              title={`Show build ${s.build}`}
-                              style={{
-                                ...linkStyle,
-                                ...truncate,
-                                display: 'block',
-                                maxWidth: BUILD_NAME_MAX,
-                                color: 'var(--text-secondary)',
-                              }}
-                            >
-                              {s.build}
-                            </button>
-                          ) : (
-                            <span
-                              title={s.build}
-                              style={{
-                                ...truncate,
-                                display: 'block',
-                                maxWidth: BUILD_NAME_MAX,
-                                color: 'var(--text-secondary)',
-                              }}
-                            >
-                              {s.build}
-                            </span>
-                          )
+                        ) : ['passed', 'failed', 'running'].includes(statusWord(s.status)) ? (
+                          <StatusBadge status={statusWord(s.status)} size="sm" />
                         ) : (
-                          <span style={{ color: 'var(--text-muted)' }}>—</span>
+                          <Status tone="off" size="sm">
+                            <span title={s.status}>No verdict</span>
+                          </Status>
+                        )}
+                        {s.performance === 'breached' && (
+                          <div style={{ marginTop: 2 }}>
+                            <Status tone="warn" size="sm">
+                              <span title="Over its xenon:performanceThresholds">Over limit</span>
+                            </Status>
+                          </div>
                         )}
                       </td>
-                    )}
-                    <td>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <PlatformBadge os={s.platform} size={14} />
-                        <span style={{ whiteSpace: 'nowrap' }}>{s.deviceName ?? s.udid}</span>
-                        {s.version && (
-                          <span style={{ color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
-                            {s.version}
-                          </span>
-                        )}
-                      </div>
-                    </td>
-                    <td
-                      className="tabnum"
-                      style={{ whiteSpace: 'nowrap' }}
-                      title={new Date(s.startedAt).toLocaleString()}
-                    >
-                      {relTime(s.startedAt)}
-                    </td>
-                    <td className="num" style={{ whiteSpace: 'nowrap' }}>
-                      {s.endedAt ? formatDur(s.endedAt - s.startedAt) : '—'}
-                    </td>
-                    {anyTags && (
+                      {anyFailure && (
+                        <td className="hidden lg:table-cell" style={{ maxWidth: 300 }}>
+                          <FailureCell session={s} />
+                        </td>
+                      )}
+                      {!hideBuild && (
+                        <td>
+                          {s.build ? (
+                            onBuild ? (
+                              <button
+                                type="button"
+                                onClick={() => onBuild(s.build!)}
+                                title={`Show build ${s.build}`}
+                                style={{
+                                  ...linkStyle,
+                                  ...truncate,
+                                  display: 'block',
+                                  maxWidth: BUILD_NAME_MAX,
+                                  color: 'var(--text-secondary)',
+                                }}
+                              >
+                                {s.build}
+                              </button>
+                            ) : (
+                              <span
+                                title={s.build}
+                                style={{
+                                  ...truncate,
+                                  display: 'block',
+                                  maxWidth: BUILD_NAME_MAX,
+                                  color: 'var(--text-secondary)',
+                                }}
+                              >
+                                {s.build}
+                              </span>
+                            )
+                          ) : (
+                            <span style={{ color: 'var(--text-muted)' }}>—</span>
+                          )}
+                        </td>
+                      )}
                       <td>
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                          {s.tags.map((t) => (
-                            <button
-                              key={t}
-                              type="button"
-                              onClick={onTag ? () => onTag(t) : undefined}
-                              disabled={!onTag}
-                              title={onTag ? `Show sessions tagged ${t}` : undefined}
-                              className="mono"
-                              style={{
-                                fontSize: 12,
-                                lineHeight: '18px',
-                                padding: '0 6px',
-                                border: '1px solid var(--line)',
-                                borderRadius: 4,
-                                background: 'var(--surface-raised)',
-                                color: 'var(--text-secondary)',
-                                cursor: onTag ? 'pointer' : 'default',
-                              }}
-                            >
-                              {t}
-                            </button>
-                          ))}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <PlatformBadge os={s.platform} size={14} />
+                          <span style={{ whiteSpace: 'nowrap' }}>{s.deviceName ?? s.udid}</span>
+                          {s.version && (
+                            <span style={{ color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
+                              {s.version}
+                            </span>
+                          )}
                         </div>
                       </td>
-                    )}
-                  </tr>
-                ))}
+                      <td
+                        className="tabnum"
+                        style={{ whiteSpace: 'nowrap' }}
+                        title={new Date(s.startedAt).toLocaleString()}
+                      >
+                        {relTime(s.startedAt)}
+                      </td>
+                      <td className="num" style={{ whiteSpace: 'nowrap' }}>
+                        {s.endedAt ? formatDur(s.endedAt - s.startedAt) : '—'}
+                      </td>
+                      {anyTags && (
+                        <td>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                            {s.tags.map((t) => (
+                              <button
+                                key={t}
+                                type="button"
+                                onClick={onTag ? () => onTag(t) : undefined}
+                                disabled={!onTag}
+                                title={onTag ? `Show sessions tagged ${t}` : undefined}
+                                className="mono"
+                                style={{
+                                  fontSize: 12,
+                                  lineHeight: '18px',
+                                  padding: '0 6px',
+                                  border: '1px solid var(--line)',
+                                  borderRadius: 4,
+                                  background: 'var(--surface-raised)',
+                                  color: 'var(--text-secondary)',
+                                  cursor: onTag ? 'pointer' : 'default',
+                                }}
+                              >
+                                {t}
+                              </button>
+                            ))}
+                          </div>
+                        </td>
+                      )}
+                    </tr>
+                  ))}
               </tbody>
             </table>
           </div>

@@ -32,7 +32,14 @@ import {
 import { useMe } from '../LoginGate';
 import type { SessionArtifact, SessionCrash, TimelineEntry, V1Session } from '../types';
 import { effectLabel, hasNoEffectFinding, lastNoEffectBeforeFailure } from '../effectModel';
-import { crashKindWord, crashReportLogId, firstLine, sortCrashes } from '../crashes';
+import {
+  crashKindWord,
+  crashNote,
+  crashReportLogId,
+  firstLine,
+  labHelper,
+  sortCrashes,
+} from '../crashes';
 import { formatDur, relTime } from '../format';
 import { failureWords, manualStatus } from '../manualSessionModel';
 import { NetworkPanel } from './NetworkPanel';
@@ -677,6 +684,7 @@ function CrashRow({
   onOpenReport: (logId: string) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const helper = labHelper(crash);
   const line = firstLine(crash.summary);
   const more = crash.summary.trim() !== line;
   return (
@@ -690,6 +698,11 @@ function CrashRow({
           {crash.process}
         </span>
         {crash.app === true && <span style={{ color: 'var(--text-secondary)' }}>app</span>}
+        {helper && (
+          <span style={{ color: 'var(--text-secondary)' }}>
+            the lab&apos;s {helper}, not the app under test
+          </span>
+        )}
         {reportId && (
           <Btn
             variant="outline"
@@ -964,6 +977,7 @@ export function SessionEvidence({
   }, [session, entries]);
   // A tab says how much it holds once that is known. Where something went wrong the number is
   // that instead, in red beside a dot and named in words: failed commands, crashes.
+  const appCrashes = crashes.filter((c) => !labHelper(c)).length;
   const tabs: { key: string; label: string; count?: number; alert?: string }[] = [
     { key: 'summary', label: 'Overview' },
     failures > 0
@@ -972,12 +986,13 @@ export function SessionEvidence({
     { key: 'screens', label: 'Screenshots', count: shots?.length },
     // The recording sits with the other pictures of the run, before the text evidence.
     ...(recording ? [{ key: 'recording', label: 'Recording' }] : []),
-    crashes.length > 0
+    // Only the app's crashes raise the alert: the lab's own helpers are listed, not flagged.
+    appCrashes > 0
       ? {
           key: 'logs',
           label: 'Logs',
-          count: crashes.length,
-          alert: crashes.length === 1 ? 'crash' : 'crashes',
+          count: appCrashes,
+          alert: appCrashes === 1 ? 'crash' : 'crashes',
         }
       : { key: 'logs', label: 'Logs', count: logCount },
     { key: 'network', label: 'Network' },
@@ -1443,7 +1458,7 @@ export function SessionEvidence({
             <>
               {crashes.length > 0 && (
                 <section aria-label="Crashes">
-                  {sectionHead('Crashes', `${crashes.length} during the session`)}
+                  {sectionHead('Crashes', crashNote(crashes.length, crashes.length - appCrashes))}
                   <CrashList
                     crashes={crashes}
                     logs={logs}
