@@ -350,6 +350,8 @@ export interface SessionTestCase {
   /** The failure text its test or a report gave. */
   message: string | null;
   role: string | null;
+  /** This session's own window's `endTest` verdict; null while it runs or when none was given. */
+  windowStatus: string | null;
   from: string | null;
   to: string | null;
 }

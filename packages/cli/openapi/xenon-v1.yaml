@@ -635,6 +635,7 @@ paths:
                           status,
                           message,
                           role,
+                          windowStatus,
                           from,
                           to,
                         ]
@@ -652,6 +653,11 @@ paths:
                           maxLength: 4000
                           description: The failure text its test or a report gave
                         role: { type: [string, 'null'] }
+                        windowStatus:
+                          type: [string, 'null']
+                          description: >-
+                            This session's own window's endTest verdict; null while it runs or when
+                            none was given
                         from:
                           type: [string, 'null']
                           format: date-time

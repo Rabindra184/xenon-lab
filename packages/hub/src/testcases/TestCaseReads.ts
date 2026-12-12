@@ -88,6 +88,8 @@ export interface SessionTestCase {
   /** The failure text its test or a report gave, at most 4000 characters (as on the build). */
   message: string | null;
   role: string | null;
+  /** This session's own window's `endTest` verdict; null while it runs or when none was given. */
+  windowStatus: string | null;
   from: string | null;
   to: string | null;
 }
@@ -263,7 +265,7 @@ export class TestCaseReads {
     if (!seen) return null;
     const rows: any[] = await this.db.$queryRawUnsafe(
       `SELECT tc.id, tc.test_id, tc.suite, tc.variant, tc.attempt, tc.status, tc.failure_message,
-              l.role, l.from_at, l.to_at
+              l.role, l.status AS window_status, l.from_at, l.to_at
          FROM test_case_sessions l
          JOIN test_cases tc ON tc.id = l.test_case_id AND tc.organization_id = l.organization_id
         WHERE l.organization_id = $1 AND l.session_id = $2
@@ -280,6 +282,7 @@ export class TestCaseReads {
       status: r.status,
       message: r.failure_message ?? null,
       role: r.role,
+      windowStatus: r.window_status ?? null,
       from: iso(r.from_at),
       to: iso(r.to_at),
     }));

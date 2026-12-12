@@ -183,10 +183,15 @@ export function SessionFailure({
       .then((all) => {
         if (!live) return;
         // One entry per test case: a test's window may close and reopen on the same session.
+        // This session's own verdict first: in a test with several roles, another lane may have
+        // failed it; the test case's verdict decides only a window that gave none.
         const seen = new Set<string>();
         setFailedTests(
           all.filter(
-            (t) => t.status === 'failed' && !seen.has(t.testCaseId) && !!seen.add(t.testCaseId),
+            (t) =>
+              (t.windowStatus ?? t.status) === 'failed' &&
+              !seen.has(t.testCaseId) &&
+              !!seen.add(t.testCaseId),
           ),
         );
       })
