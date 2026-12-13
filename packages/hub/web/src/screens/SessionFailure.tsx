@@ -121,6 +121,12 @@ export const commandLine = (e: TimelineEntry) =>
   [e.name, e.detail, `→ ${e.status ?? '—'}`, e.error].filter(Boolean).join(' ') +
   (e.message ? `: ${e.message}` : '');
 
+/**
+ * A reason that is only the Hub's own code for how the session ended (`test_failed`): the
+ * category says it in words, so the card leaves it out. The copied text keeps it.
+ */
+const isReasonCode = (reason: string) => /^[a-z][a-z0-9_]*$/.test(reason.trim());
+
 /** At most this many failed tests are named; the rest are counted. */
 const FAILED_TESTS_SHOWN = 3;
 
@@ -232,6 +238,7 @@ export function SessionFailure({
 
   if (!failed) return null;
   const runbook = data?.category ? (RUNBOOKS[data.category] ?? RUNBOOKS.UNKNOWN!) : null;
+  const steps = runbook && runbook !== RUNBOOKS.UNKNOWN ? runbook.steps : [];
   const copy = () => {
     if (!data) return;
     void navigator.clipboard
@@ -257,14 +264,16 @@ export function SessionFailure({
               <div className="min-w-0">
                 {label('Category')}
                 <p className="m-0 mt-0.5 flex flex-wrap items-baseline gap-x-2.5">
-                  <span className="text-sm leading-5 font-semibold text-ink">
+                  <span className="text-sm leading-5 font-semibold text-ink" title={runbook?.means}>
                     {runbook ? runbook.label : 'Filing…'}
                   </span>
                   {data.category && (
-                    <code className="mono text-[13px] text-text-muted">{data.category}</code>
+                    <code className="mono text-[13px] text-text-muted">
+                      {data.category.toLowerCase()}
+                    </code>
                   )}
                 </p>
-                {data.reason && (
+                {data.reason && !isReasonCode(data.reason) && (
                   <p className="m-0 mt-1 text-[13px] leading-5 text-text-secondary [overflow-wrap:anywhere]">
                     {data.reason}
                   </p>
@@ -347,7 +356,7 @@ export function SessionFailure({
               </p>
             )}
 
-            {(runbook || data.diagnosis === 'on') && (
+            {(steps.length > 0 || data.diagnosis === 'on') && (
               <div className="flex flex-col gap-4 border-t border-line pt-5">
                 {data.diagnosis === 'on' && (
                   <div>
@@ -361,14 +370,11 @@ export function SessionFailure({
                     </p>
                   </div>
                 )}
-                {runbook && (
+                {steps.length > 0 && (
                   <div>
                     <h4 className="m-0 text-sm leading-5 font-semibold text-ink">Next steps</h4>
-                    <p className="m-0 mt-1 text-sm leading-5 text-text-secondary">
-                      {runbook.means}
-                    </p>
-                    <ol className="m-0 mt-1.5 flex list-none flex-col gap-1 p-0 text-sm leading-5 text-text-secondary">
-                      {runbook.steps.map((step, i) => (
+                    <ol className="m-0 mt-1 flex list-none flex-col gap-1 p-0 text-sm leading-5 text-text-secondary">
+                      {steps.map((step, i) => (
                         <li key={step} className="flex gap-2">
                           <span className="tabnum text-text-muted">{i + 1}</span>
                           <span>{step}</span>
@@ -378,12 +384,6 @@ export function SessionFailure({
                   </div>
                 )}
               </div>
-            )}
-            {data.diagnosis === 'off' && (
-              <p className="m-0 text-xs leading-4 text-text-muted">
-                No likely cause: AI analysis is off. An organisation admin can turn it on in AI
-                settings, which sends the failure&apos;s reason and command names, secrets removed.
-              </p>
             )}
           </div>
           {shot && <div>{shot}</div>}

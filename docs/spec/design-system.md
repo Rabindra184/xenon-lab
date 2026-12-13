@@ -161,7 +161,10 @@ inside the dashboard.
   controls on the right, its content in a raised 12px card. In the command timeline every command
   carries its result edge (green answered, red failed); a test's step is a band on the canvas
   colour, and a failed command's error opens in the row under it. The first failed command's
-  screenshot sits beside it on the Overview. Nothing in the panel is invented: a likely cause
+  screenshot sits beside it on the Overview. At full width the panel is the session's page beside
+  the sidebar, never over it, and its header sits in the same 1000px column as its content. A
+  fact is said once: the status line counts the commands, the stages say where the run stopped,
+  and Details leaves out what the session does not have. Nothing in the panel is invented: a likely cause
   only from the organisation's AI provider, no comparison with other runs until the Hub serves
   one.
 - **Tables.** Semantic `<table>`, full width of their section, row label column wide enough not to

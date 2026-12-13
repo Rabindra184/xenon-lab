@@ -586,8 +586,10 @@ function Details({
         {session.id}
       </span>,
     ],
-    ['Build', session.build ?? '—'],
-    ['Device', session.deviceName ?? '—'],
+    ...(session.build
+      ? [['Build', <span className="mono">{session.build}</span>] as [string, ReactNode]]
+      : []),
+    ...(session.deviceName ? [['Device', session.deviceName] as [string, ReactNode]] : []),
     [
       'Device UDID',
       <span className="mono" style={{ userSelect: 'all' }}>
@@ -1008,118 +1010,125 @@ export function SessionEvidence({
   return (
     <aside
       aria-label="Session evidence"
-      className={`fixed bottom-0 right-0 top-14 z-30 flex w-full flex-col overflow-hidden border-l border-line bg-raised ${
-        full ? 'left-0' : 'sm:w-[640px] lg:w-[800px] xl:w-[880px]'
+      // Full width is the session's own page beside the sidebar (tokens.css .ds-panel-full).
+      className={`fixed bottom-0 right-0 top-14 z-30 flex flex-col overflow-hidden border-l border-line bg-raised ${
+        full ? 'ds-panel-full' : 'w-full sm:w-[640px] lg:w-[800px] xl:w-[880px]'
       }`}
-      style={{ boxShadow: 'var(--shadow-menu)' }}
+      style={full ? undefined : { boxShadow: 'var(--shadow-menu)' }}
     >
       {/* The result edge of the row it opened from, carried into the panel's header. */}
-      <header className="flex-none border-b border-line bg-raised px-4 pt-5 sm:px-6">
-        <div className="flex items-start gap-3">
-          <div
-            className="ds-edge min-w-0 flex-1 pl-3"
-            data-tone={manualStatus(session) === 'Ended' ? undefined : RESULT[session.status]?.tone}
-          >
-            <div className="flex items-center gap-2">
-              {manualStatus(session) === 'Ended' ? (
-                <StatusBadge status="other" size="sm">
-                  Ended
-                </StatusBadge>
-              ) : (
-                // "Passed", as the list and the Summary say it, never the Hub's own "success".
-                <StatusBadge
-                  status={session.status === 'success' ? 'passed' : session.status}
-                  size="sm"
-                />
-              )}
-              {session.origin === 'manual' && (
-                <span className="text-xs text-text-muted">Manual</span>
-              )}
-              <span className="mono text-xs text-text-muted">{session.id.slice(0, 8)}</span>
+      <header className="flex-none border-b border-line bg-raised px-4 pt-5 sm:px-6 lg:px-8">
+        {/* The header shares the body's column, so the title and the content start together. */}
+        <div className="mx-auto w-full max-w-[1000px]">
+          <div className="flex items-start gap-3">
+            <div
+              className="ds-edge min-w-0 flex-1 pl-3"
+              data-tone={
+                manualStatus(session) === 'Ended' ? undefined : RESULT[session.status]?.tone
+              }
+            >
+              <div className="flex items-center gap-2">
+                {manualStatus(session) === 'Ended' ? (
+                  <StatusBadge status="other" size="sm">
+                    Ended
+                  </StatusBadge>
+                ) : (
+                  // "Passed", as the list and the Summary say it, never the Hub's own "success".
+                  <StatusBadge
+                    status={session.status === 'success' ? 'passed' : session.status}
+                    size="sm"
+                  />
+                )}
+                {session.origin === 'manual' && (
+                  <span className="text-xs text-text-muted">Manual</span>
+                )}
+                <span className="mono text-xs text-text-muted">{session.id.slice(0, 8)}</span>
+              </div>
+              <h2 className="m-0 mt-1.5 truncate text-[20px] leading-7 font-semibold tracking-[-0.4px] text-ink">
+                {session.name ?? `Session ${session.id.slice(0, 8)}`}
+              </h2>
+              <p className="m-0 mt-0.5 text-[13px] leading-5 text-text-muted">
+                {session.deviceName ?? session.udid} ·{' '}
+                {session.platform === 'ios' ? 'iOS' : 'Android'}
+                {session.version ? ` ${session.version}` : ''} · {relTime(session.startedAt)}
+              </p>
+              {running && can('devices:control') && <RecordingControls sessionId={session.id} />}
             </div>
-            <h2 className="m-0 mt-1.5 truncate text-[20px] leading-7 font-semibold tracking-[-0.4px] text-ink">
-              {session.name ?? `Session ${session.id.slice(0, 8)}`}
-            </h2>
-            <p className="m-0 mt-0.5 text-[13px] leading-5 text-text-muted">
-              {session.deviceName ?? session.udid} ·{' '}
-              {session.platform === 'ios' ? 'iOS' : 'Android'}
-              {session.version ? ` ${session.version}` : ''} · {relTime(session.startedAt)}
-            </p>
-            {running && can('devices:control') && <RecordingControls sessionId={session.id} />}
-          </div>
-          {mayInspect && (
+            {mayInspect && (
+              <Btn
+                variant="secondary"
+                size="sm"
+                title="Read this test's element tree and check locators, without acting on it"
+                onClick={() => onInspect!(session)}
+              >
+                Inspect (read only)
+              </Btn>
+            )}
             <Btn
               variant="secondary"
               size="sm"
-              title="Read this test's element tree and check locators, without acting on it"
-              onClick={() => onInspect!(session)}
-            >
-              Inspect (read only)
+              className="hidden sm:inline-flex"
+              icon={full ? <IconMinimize size={14} /> : <IconMaximize size={14} />}
+              title={full ? 'Back to a side panel' : 'Use the full width'}
+              aria-label={full ? 'Back to a side panel' : 'Use the full width'}
+              aria-pressed={full}
+              onClick={() => setFull(!full)}
+            />
+            <Btn variant="secondary" size="sm" onClick={onClose}>
+              Close
             </Btn>
-          )}
-          <Btn
-            variant="secondary"
-            size="sm"
-            className="hidden sm:inline-flex"
-            icon={full ? <IconMinimize size={14} /> : <IconMaximize size={14} />}
-            title={full ? 'Back to a side panel' : 'Use the full width'}
-            aria-label={full ? 'Back to a side panel' : 'Use the full width'}
-            aria-pressed={full}
-            onClick={() => setFull(!full)}
-          />
-          <Btn variant="secondary" size="sm" onClick={onClose}>
-            Close
-          </Btn>
-        </div>
-        <div
-          role="tablist"
-          aria-label="Evidence"
-          className="-mb-px mt-4 flex gap-5 overflow-x-auto"
-        >
-          {tabs.map(({ key, label, count, alert }, i) => (
-            <button
-              key={key}
-              ref={(el) => {
-                tabRefs.current[i] = el;
-              }}
-              id={`evidence-tab-${key}`}
-              type="button"
-              role="tab"
-              aria-selected={tab === key}
-              aria-controls="evidence-panel"
-              aria-label={
-                count !== undefined && count > 0
-                  ? `${label}, ${count.toLocaleString()}${alert ? ` ${alert}` : ''}`
-                  : label
-              }
-              tabIndex={tab === key ? 0 : -1}
-              onClick={() => setTab(key)}
-              onKeyDown={(e) => {
-                if (e.key === 'ArrowRight') moveTab(i, 1);
-                else if (e.key === 'ArrowLeft') moveTab(i, -1);
-                else if (e.key === 'Home') moveTab(0, 0);
-                else if (e.key === 'End') moveTab(tabs.length - 1, 0);
-                else return;
-                e.preventDefault();
-              }}
-              className={`relative inline-flex h-10 flex-none items-center gap-1.5 whitespace-nowrap text-[13px] font-medium transition-colors duration-150 ${
-                tab === key ? 'text-ink' : 'text-text-muted hover:text-ink'
-              }`}
-            >
-              {label}
-              {count !== undefined && count > 0 && (
-                <span
-                  className={`inline-flex items-center gap-1 tabnum font-normal ${
-                    alert ? 'text-state-error-text' : 'text-text-muted'
-                  }`}
-                >
-                  {alert && <StatusDot color={STATE_COLOR.error} size={6} />}
-                  {count.toLocaleString()}
-                </span>
-              )}
-              {tab === key && <span className="absolute inset-x-0 bottom-0 h-0.5 bg-ink" />}
-            </button>
-          ))}
+          </div>
+          <div
+            role="tablist"
+            aria-label="Evidence"
+            className="-mb-px mt-4 flex gap-5 overflow-x-auto"
+          >
+            {tabs.map(({ key, label, count, alert }, i) => (
+              <button
+                key={key}
+                ref={(el) => {
+                  tabRefs.current[i] = el;
+                }}
+                id={`evidence-tab-${key}`}
+                type="button"
+                role="tab"
+                aria-selected={tab === key}
+                aria-controls="evidence-panel"
+                aria-label={
+                  count !== undefined && count > 0
+                    ? `${label}, ${count.toLocaleString()}${alert ? ` ${alert}` : ''}`
+                    : label
+                }
+                tabIndex={tab === key ? 0 : -1}
+                onClick={() => setTab(key)}
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowRight') moveTab(i, 1);
+                  else if (e.key === 'ArrowLeft') moveTab(i, -1);
+                  else if (e.key === 'Home') moveTab(0, 0);
+                  else if (e.key === 'End') moveTab(tabs.length - 1, 0);
+                  else return;
+                  e.preventDefault();
+                }}
+                className={`relative inline-flex h-10 flex-none items-center gap-1.5 whitespace-nowrap text-[13px] font-medium transition-colors duration-150 ${
+                  tab === key ? 'text-ink' : 'text-text-muted hover:text-ink'
+                }`}
+              >
+                {label}
+                {count !== undefined && count > 0 && (
+                  <span
+                    className={`inline-flex items-center gap-1 tabnum font-normal ${
+                      alert ? 'text-state-error-text' : 'text-text-muted'
+                    }`}
+                  >
+                    {alert && <StatusDot color={STATE_COLOR.error} size={6} />}
+                    {count.toLocaleString()}
+                    {alert && ` ${alert}`}
+                  </span>
+                )}
+                {tab === key && <span className="absolute inset-x-0 bottom-0 h-0.5 bg-ink" />}
+              </button>
+            ))}
+          </div>
         </div>
       </header>
 
@@ -1127,7 +1136,7 @@ export function SessionEvidence({
         id="evidence-panel"
         role="tabpanel"
         aria-labelledby={`evidence-tab-${tab}`}
-        className="flex-1 overflow-y-auto bg-canvas px-4 py-6 sm:px-6"
+        className="flex-1 overflow-y-auto bg-canvas px-4 py-6 sm:px-6 lg:px-8"
       >
         {/* The page's own column, as wide as a reader takes in at once even at full width. */}
         <div className="mx-auto flex w-full max-w-[1000px] flex-col gap-8">
