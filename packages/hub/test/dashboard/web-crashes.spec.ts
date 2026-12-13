@@ -1,5 +1,12 @@
 import { expect } from 'chai';
-import { crashKindWord, crashReportLogId, firstLine, sortCrashes } from '../../web/src/crashes';
+import {
+  crashKindWord,
+  crashNote,
+  crashReportLogId,
+  firstLine,
+  labHelper,
+  sortCrashes,
+} from '../../web/src/crashes';
 
 const row = (over: Record<string, unknown> = {}) => ({
   id: 'c1',
@@ -62,5 +69,23 @@ describe('crashReportLogId', () => {
 
   it('never treats the file name as an id', () => {
     expect(crashReportLogId(row({ artifact: 'art-1' }), logs)).to.equal(null);
+  });
+
+  it("names the lab's own helpers, and never a crash the Node knows is the app's", () => {
+    const of = (process: string, app: boolean | null = null) => labHelper({ process, app });
+    expect(of('com.xenon.WebDriverAgentRunner.xctrunner')).to.equal('WebDriverAgent');
+    expect(of('WebDriverAgentRunner-Runner')).to.equal('WebDriverAgent');
+    expect(of('io.appium.uiautomator2.server')).to.equal('UiAutomator2 server');
+    expect(of('dev.xenon.InputAgent.xctrunner')).to.equal('Xenon input runner');
+    // A tested app that only shares the lab's prefix is the app, not a helper.
+    expect(of('dev.xenon.mydemo')).to.equal(null);
+    expect(of('com.example.shop')).to.equal(null);
+    expect(of('io.appium.settings', true)).to.equal(null);
+  });
+
+  it("says how many crashes were the lab's own helpers", () => {
+    expect(crashNote(2, 0)).to.equal('2 during the session');
+    expect(crashNote(1, 1)).to.equal('1 during the session, from the lab’s own helper');
+    expect(crashNote(3, 2)).to.equal('3 during the session, 2 from the lab’s own helpers');
   });
 });

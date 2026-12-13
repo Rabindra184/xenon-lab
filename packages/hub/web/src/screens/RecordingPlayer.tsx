@@ -790,7 +790,7 @@ export function Player({
             <p className="m-0 text-xs leading-4 text-text-muted tabnum">
               <span className="mono">{file.name}</span> · {formatSize(file.sizeBytes)}
               {file.approximate && ' · start time approximate (older Node)'}
-              {parts > 1 && ' · a new part starts when the device rotates'}
+              {parts > 1 && ' · a new part starts when recording restarts or the device rotates'}
             </p>
           )}
         </div>
