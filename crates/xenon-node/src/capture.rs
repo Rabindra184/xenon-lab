@@ -221,13 +221,20 @@ fn unmap(addr: IpAddr) -> IpAddr {
     }
 }
 
-/// Why the Node may not connect to `addr`, or None when it may. `own` are this machine's own
-/// addresses, refused even when private ones are allowed: a captured phone must not reach the
-/// Node's loopback services or the Mac mini's LAN address through its own proxy.
-pub fn refused_address(addr: IpAddr, allow_private: bool, own: &[IpAddr]) -> Option<&'static str> {
+/// Why the Node may not connect to `addr`, or None when it may. `own` is `Some` with this
+/// machine's own addresses when a captured phone is the caller: those and all of loopback (127/8
+/// and ::1, so any lo0 alias too) are refused even when private ones are allowed, since the phone
+/// must not reach the Node's own services or the Mac mini's LAN address through its proxy.
+pub fn refused_address(
+    addr: IpAddr,
+    allow_private: bool,
+    own: Option<&[IpAddr]>,
+) -> Option<&'static str> {
     let ip = unmap(addr);
-    if own.iter().any(|o| unmap(*o) == ip) {
-        return Some("refused_address");
+    if let Some(own) = own {
+        if ip.is_loopback() || own.iter().any(|o| unmap(*o) == ip) {
+            return Some("refused_address");
+        }
     }
     let always = match ip {
         IpAddr::V4(v4) => {
@@ -760,15 +767,20 @@ impl Upstream {
                     })?
                     .collect();
                 let dns = ms(looking.elapsed());
+                // Fail closed: with the machine's addresses unreadable nothing can be said to be
+                // somebody else's.
                 let own = if *refuse_own {
-                    crate::ios_proxy::own_addresses()
+                    Some(crate::ios_proxy::own_addresses().map_err(|e| Failure {
+                        kind: "refused_address",
+                        reason: format!("the Node cannot read its own addresses: {e}"),
+                    })?)
                 } else {
-                    Vec::new()
+                    None
                 };
                 let allowed: Vec<SocketAddr> = addrs
                     .iter()
                     .copied()
-                    .filter(|a| refused_address(a.ip(), *allow_private, &own).is_none())
+                    .filter(|a| refused_address(a.ip(), *allow_private, own.as_deref()).is_none())
                     .collect();
                 if allowed.is_empty() {
                     return Err(Failure {
@@ -1814,7 +1826,7 @@ mod tests {
 
     #[test]
     fn refuses_the_nodes_own_and_private_networks() {
-        let r = |s: &str| refused_address(s.parse().unwrap(), false, &[]);
+        let r = |s: &str| refused_address(s.parse().unwrap(), false, None);
         for bad in [
             "127.0.0.1",
             "10.1.2.3",
@@ -1837,17 +1849,28 @@ mod tests {
         for good in ["93.184.216.34", "1.1.1.1", "2606:4700:4700::1111"] {
             assert!(r(good).is_none(), "{good}");
         }
-        assert!(refused_address("127.0.0.1".parse().unwrap(), true, &[]).is_none());
-        assert!(refused_address("169.254.169.254".parse().unwrap(), true, &[]).is_some());
+        assert!(refused_address("127.0.0.1".parse().unwrap(), true, None).is_none());
+        assert!(refused_address("169.254.169.254".parse().unwrap(), true, None).is_some());
     }
 
     #[test]
     fn own_addresses_are_refused_even_with_private() {
         let own: Vec<IpAddr> = vec!["192.168.1.10".parse().unwrap()];
-        let r = |s: &str| refused_address(s.parse().unwrap(), true, &own);
+        let r = |s: &str| refused_address(s.parse().unwrap(), true, Some(&own));
         assert!(r("192.168.1.10").is_some());
         assert!(r("::ffff:192.168.1.10").is_some());
         assert!(r("192.168.1.11").is_none());
+    }
+
+    #[test]
+    fn loopback_is_refused_with_the_own_guard_even_with_private() {
+        let r = |s: &str| refused_address(s.parse().unwrap(), true, Some(&[]));
+        for bad in ["127.0.0.1", "127.0.0.2", "::1", "::ffff:127.0.0.9"] {
+            assert!(r(bad).is_some(), "{bad}");
+        }
+        assert!(r("10.0.0.5").is_none());
+        // Without the guard (the emulator tests' loopback servers) loopback stays reachable.
+        assert!(refused_address("127.0.0.2".parse().unwrap(), true, None).is_none());
     }
 
     #[test]

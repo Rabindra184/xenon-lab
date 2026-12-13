@@ -11,7 +11,7 @@ use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -298,6 +298,14 @@ enum Matcher {
     Glob(&'static str),
     /// An IPv4 literal in the network. Never a lookup: a name is not matched by address.
     Net(Ipv4Addr, u8),
+    /// An IPv6 literal: link-local (`fe80::/10`) or unique-local (`fc00::/7`).
+    V6(V6Range),
+}
+
+#[derive(Clone, Copy)]
+enum V6Range {
+    LinkLocal,
+    UniqueLocal,
 }
 
 /// The one rule table, first match wins; a host no rule names goes through the proxy. `route_for`
@@ -314,6 +322,11 @@ fn rules(mac_host: &str, private_through_proxy: bool) -> Vec<(Matcher, Route)> {
         (Matcher::Host("localhost".into()), Route::Direct),
         (Matcher::Host("::1".into()), Route::Direct),
         (Matcher::Net(Ipv4Addr::new(127, 0, 0, 0), 8), Route::Direct),
+        (
+            Matcher::Net(Ipv4Addr::new(169, 254, 0, 0), 16),
+            Route::Direct,
+        ),
+        (Matcher::V6(V6Range::LinkLocal), Route::Direct),
     ];
     rules.extend(
         APPLE_HOSTS
@@ -327,6 +340,7 @@ fn rules(mac_host: &str, private_through_proxy: bool) -> Vec<(Matcher, Route)> {
         (Matcher::Net(Ipv4Addr::new(172, 16, 0, 0), 12), private),
         (Matcher::Net(Ipv4Addr::new(192, 168, 0, 0), 16), private),
         (Matcher::Net(Ipv4Addr::new(100, 64, 0, 0), 10), private),
+        (Matcher::V6(V6Range::UniqueLocal), private),
     ]);
     rules
 }
@@ -354,14 +368,25 @@ impl Matcher {
                 let mask = u32::MAX.checked_shl(32 - u32::from(*bits)).unwrap_or(0);
                 u32::from(ip) & mask == u32::from(*base)
             }),
+            Matcher::V6(range) => host.parse::<Ipv6Addr>().is_ok_and(|ip| {
+                let first = ip.segments()[0];
+                match range {
+                    V6Range::LinkLocal => first & 0xffc0 == 0xfe80,
+                    V6Range::UniqueLocal => first & 0xfe00 == 0xfc00,
+                }
+            }),
         }
     }
 
     fn javascript(&self) -> String {
         match self {
             Matcher::Host(name) => format!("host === {}", js_string(name)),
-            Matcher::Plain => "isPlainHostName(host)".to_string(),
+            // isPlainHostName is true of every IPv6 literal, which has no dot.
+            Matcher::Plain => "(isPlainHostName(host) && host.indexOf(\":\") < 0)".to_string(),
             Matcher::Glob(pattern) => format!("shExpMatch(host, {})", js_string(pattern)),
+            // Canonical text only (what a URL parser hands the PAC): fe80..febf, fc00..fdff.
+            Matcher::V6(V6Range::LinkLocal) => "/^fe[89ab][0-9a-f]:/.test(host)".to_string(),
+            Matcher::V6(V6Range::UniqueLocal) => "/^f[cd][0-9a-f]{2}:/.test(host)".to_string(),
             Matcher::Net(base, bits) => {
                 let mask = Ipv4Addr::from(u32::MAX.checked_shl(32 - u32::from(*bits)).unwrap_or(0));
                 // `isInNet` resolves a name; only an address literal may reach it.
@@ -375,11 +400,17 @@ fn js_string(text: &str) -> String {
     serde_json::to_string(text).expect("a string is JSON")
 }
 
-/// How a phone treats `host` (as the PAC file says it, lower-cased by the file itself).
+/// The PAC file's own first step, so `route_for` and the JavaScript see the same text: lower
+/// case, no IPv6 brackets, no trailing dot (`staging.` is `staging`).
+fn normalised(host: &str) -> String {
+    let host = host.to_ascii_lowercase();
+    let host = host.trim_matches(|c| c == '[' || c == ']');
+    host.strip_suffix('.').unwrap_or(host).to_string()
+}
+
+/// How a phone treats `host`.
 pub fn route_for(host: &str, mac_host: &str, private_through_proxy: bool) -> Route {
-    let host = host
-        .trim_matches(|c| c == '[' || c == ']')
-        .to_ascii_lowercase();
+    let host = normalised(host);
     rules(mac_host, private_through_proxy)
         .into_iter()
         .find(|(matcher, _)| matcher.matches(&host))
@@ -397,7 +428,9 @@ pub fn pac_for(proxy_host: &str, port: u16, private_through_proxy: bool) -> Stri
     };
     let proxy = js_string(&format!("PROXY {host}:{port}; DIRECT"));
     let mut out = String::from("function FindProxyForURL(url, host) {\n");
-    out.push_str("  host = host.toLowerCase();\n");
+    out.push_str(
+        "  host = host.toLowerCase().replace(/^\\[|\\]$/g, \"\").replace(/\\.$/, \"\");\n",
+    );
     out.push_str("  var isAddress = /^[0-9]{1,3}(\\.[0-9]{1,3}){3}$/.test(host);\n");
     for (matcher, route) in rules(proxy_host, private_through_proxy) {
         let answer = match route {
@@ -415,10 +448,19 @@ pub fn pac_for(proxy_host: &str, port: u16, private_through_proxy: bool) -> Stri
 
 /// This machine's interface addresses (`if-addrs`, a `getifaddrs` wrapper). A captured phone may
 /// not reach any of them through its proxy; read per connection since DHCP and Wi-Fi change them.
-pub fn own_addresses() -> Vec<IpAddr> {
-    if_addrs::get_if_addrs()
-        .map(|ifaces| ifaces.into_iter().map(|i| i.ip()).collect())
-        .unwrap_or_default()
+/// An error is the caller's to refuse on: an empty list would let every address through.
+pub fn own_addresses() -> std::io::Result<Vec<IpAddr>> {
+    match if_addrs::get_if_addrs() {
+        Ok(ifaces) => Ok(ifaces.into_iter().map(|i| i.ip()).collect()),
+        Err(e) => {
+            static WARNED: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                tracing::warn!("iOS capture: cannot read this machine's addresses: {e}");
+            }
+            Err(e)
+        }
+    }
 }
 
 // ── PAC server ──────────────────────────────────────────────────────────────────────────────────
@@ -490,7 +532,9 @@ async fn answer_pac(
         let udid = path
             .strip_prefix("/ios/")
             .and_then(|rest| rest.strip_suffix(".pac"));
-        match udid.and_then(|udid| pac_reply(udid, from, config, registry, proxy_host)) {
+        // Only a GET proves the phone's Wi-Fi proxy is set; a HEAD from anything is a probe.
+        let record = method == "GET";
+        match udid.and_then(|udid| pac_reply(udid, from, config, registry, proxy_host, record)) {
             Some(pac) => ("200 OK", pac),
             None => ("404 Not Found", String::new()),
         }
@@ -511,12 +555,15 @@ fn pac_reply(
     config: &IosProxyConfig,
     registry: &Mutex<Registry>,
     proxy_host: &str,
+    record: bool,
 ) -> Option<String> {
     let mut registry = registry.lock().ok()?;
     let port = registry.phone(udid)?.port;
-    registry.pac_served(udid, from, Utc::now());
-    if let Err(e) = registry.save() {
-        tracing::warn!("iOS capture: cannot save the phone record: {e:#}");
+    if record {
+        registry.pac_served(udid, from, Utc::now());
+        if let Err(e) = registry.save() {
+            tracing::warn!("iOS capture: cannot save the phone record: {e:#}");
+        }
     }
     Some(pac_for(proxy_host, port, config.allow_private))
 }
@@ -737,6 +784,115 @@ mod tests {
     }
 
     #[test]
+    fn pac_keeps_link_local_direct_and_private_v6_follows_the_switch() {
+        for host in ["169.254.1.1", "fe80::1", "febf::1", "[fe80::1]"] {
+            assert_eq!(route_for(host, MAC, true), Route::Direct, "{host}");
+        }
+        for host in ["fd12::1", "fc00::1", "[fd12::1]"] {
+            assert_eq!(route_for(host, MAC, true), Route::Proxy, "{host}");
+            assert_eq!(route_for(host, MAC, false), Route::Direct, "{host}");
+        }
+        assert_eq!(route_for("2606:4700::1111", MAC, false), Route::Proxy);
+        assert_eq!(route_for("fec0::1", MAC, true), Route::Proxy);
+    }
+
+    #[test]
+    fn a_trailing_dot_is_the_same_host() {
+        assert_eq!(route_for("gateway.icloud.com.", MAC, true), Route::Direct);
+        assert_eq!(route_for("staging.", MAC, false), Route::Direct);
+        assert_eq!(route_for("MAC.local.", MAC, true), Route::Direct);
+    }
+
+    /// The generated JavaScript, run by node with stand-ins for the PAC built-ins, must answer as
+    /// `route_for` does. Skipped when `node` is not installed (it is on CI's Hub jobs, not
+    /// necessarily on a Node-only runner).
+    #[test]
+    fn the_pac_javascript_agrees_with_route_for() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let hosts = [
+            "gateway.icloud.com",
+            "gateway.icloud.com.",
+            "www.apple.com",
+            "example.com",
+            "apple.com",
+            "10.0.0.5",
+            "172.16.3.1",
+            "172.32.0.1",
+            "192.168.0.9",
+            "100.64.1.1",
+            "100.128.0.1",
+            "staging",
+            "staging.",
+            "build.local",
+            "MAC.local",
+            "mac.local.",
+            "localhost",
+            "127.0.0.1",
+            "127.0.0.2",
+            "169.254.1.1",
+            "8.8.8.8",
+            "::1",
+            "[::1]",
+            "fe80::1",
+            "[fe80::1]",
+            "fd12::1",
+            "fc00::1",
+            "fec0::1",
+            "2606:4700::1111",
+            "[2606:4700::1111]",
+        ];
+        let script = r#"
+const fs = require('fs');
+const { pac, hosts } = JSON.parse(fs.readFileSync(0, 'utf8'));
+const isPlainHostName = (h) => !h.includes('.');
+const shExpMatch = (h, p) => new RegExp('^' + p.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$').test(h);
+const n = (x) => x.split('.').reduce((a, v) => a * 256 + Number(v), 0);
+const isInNet = (h, b, m) => ((n(h) & n(m)) >>> 0) === ((n(b) & n(m)) >>> 0);
+const f = new Function('isPlainHostName', 'shExpMatch', 'isInNet', pac + '; return FindProxyForURL;')(isPlainHostName, shExpMatch, isInNet);
+console.log(JSON.stringify(hosts.map((h) => f('http://x/', h))));
+"#;
+        for private in [true, false] {
+            let pac = pac_for(MAC, 19100, private);
+            let input = serde_json::json!({ "pac": pac, "hosts": hosts }).to_string();
+            let child = Command::new("node")
+                .arg("-e")
+                .arg(script)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn();
+            let Ok(mut child) = child else {
+                eprintln!("node is not installed: PAC parity test skipped");
+                return;
+            };
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(input.as_bytes())
+                .unwrap();
+            let out = child.wait_with_output().unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let answers: Vec<String> = serde_json::from_slice(&out.stdout).unwrap();
+            for (host, answer) in hosts.iter().zip(answers) {
+                let expected = match route_for(host, MAC, private) {
+                    Route::Direct => "DIRECT".to_string(),
+                    Route::Proxy => "PROXY mac.local:19100; DIRECT".to_string(),
+                };
+                assert_eq!(
+                    answer, expected,
+                    "{host} (private through proxy: {private})"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn pac_text_is_valid_javascript_shape() {
         let pac = pac_for(MAC, 19100, true);
         assert!(pac.contains("function FindProxyForURL(url, host)"));
@@ -829,8 +985,30 @@ mod tests {
         assert!(get(addr, "/elsewhere").await.starts_with("HTTP/1.1 404"));
     }
 
+    #[tokio::test]
+    async fn a_head_request_does_not_count_as_the_phone_fetching_its_pac() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (addr, registry, _dir) = pac_server("127.0.0.0/8").await;
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        s.write_all(b"HEAD /ios/UDID1.pac HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await
+            .unwrap();
+        let mut out = String::new();
+        let _ = s.read_to_string(&mut out).await;
+        assert!(out.starts_with("HTTP/1.1 200"), "{out}");
+        assert!(registry
+            .lock()
+            .unwrap()
+            .phone("UDID1")
+            .unwrap()
+            .pac_seen_at
+            .is_none());
+    }
+
     #[test]
     fn own_addresses_include_loopback() {
-        assert!(own_addresses().contains(&"127.0.0.1".parse().unwrap()));
+        assert!(own_addresses()
+            .unwrap()
+            .contains(&"127.0.0.1".parse().unwrap()));
     }
 }
