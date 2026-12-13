@@ -1087,7 +1087,7 @@ const PAC_READ_TIMEOUT: StdDuration = StdDuration::from_secs(5);
 /// in a setup written by another process, and updates what this Node offers.
 pub type Refresh = Arc<dyn Fn() + Send + Sync>;
 
-/// Serve `/ios/<udid>.pac` on `bind:pac_port` for the phones in `allow`. Bound before it returns,
+/// Serve `/ios/<udid>/<token>.pac` on `bind:pac_port` for the phones in `allow`. Bound before it returns,
 /// so a port that is taken turns iOS capture off instead of leaving phones offered that cannot
 /// reach their PAC file.
 pub fn serve_pac(

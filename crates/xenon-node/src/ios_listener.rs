@@ -1690,12 +1690,7 @@ mod tests {
     async fn an_idle_connection_quiet_for_the_timeout_is_closed() {
         let up = keepalive_upstream().await;
         let (registry, port, _dir) = registry(Some(LOOPBACK));
-        let _proxies = limited(
-            config("127.0.0.0/8"),
-            registry,
-            Duration::from_millis(400),
-            256,
-        );
+        let _proxies = limited(config("127.0.0.0/8"), registry, Duration::from_secs(1), 256);
         let mut kept = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         let url = format!("http://localhost:{up}/kept");
         // Busy, it stays open past the timeout.
@@ -1708,7 +1703,7 @@ mod tests {
                 read_answer(&mut kept).await.contains("{\"n\":1}"),
                 "request {n}"
             );
-            tokio::time::sleep(Duration::from_millis(150)).await;
+            tokio::time::sleep(Duration::from_millis(400)).await;
         }
         // Quiet, it is closed.
         assert_closed(&mut kept, "the quiet keep-alive connection").await;

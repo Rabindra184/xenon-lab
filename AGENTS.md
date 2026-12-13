@@ -902,7 +902,8 @@ real device; say so if you could not do one.
 - TypeScript: Prettier (100 cols, single quotes, semicolons, trailing commas, LF), ESLint 9 flat
   config. Rust: `cargo fmt`, clippy clean.
 - Comments say why, not what. Tests describe behaviour in their names.
-- Secrets never go in logs, URLs you construct (the two `/wd/hub` exceptions of ADR-0030 aside),
+- Secrets never go in logs, URLs you construct (the two `/wd/hub` exceptions of ADR-0030 and an
+  iPhone's PAC URL token, ADR-0034, aside),
   commits or test fixtures. Node credentials are stored
   hashed on the Hub and mode 0600 on the Node.
 - Commit messages: `type(scope): summary`, body explaining the change and anything not verified.

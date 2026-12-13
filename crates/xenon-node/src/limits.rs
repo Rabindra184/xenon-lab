@@ -23,11 +23,7 @@ pub fn raise_open_files_limit() -> std::io::Result<(u64, u64)> {
         return Err(std::io::Error::last_os_error());
     }
     let before = limit.rlim_cur as u64;
-    let mut wanted = limit.rlim_max;
-    #[cfg(target_os = "macos")]
-    {
-        wanted = wanted.min(max_files_per_process() as libc::rlim_t);
-    }
+    let wanted = ceiling(limit.rlim_max);
     if wanted > limit.rlim_cur {
         let raised = libc::rlimit {
             rlim_cur: wanted,
@@ -43,6 +39,17 @@ pub fn raise_open_files_limit() -> std::io::Result<(u64, u64)> {
         return Err(std::io::Error::last_os_error());
     }
     Ok((before, limit.rlim_cur as u64))
+}
+
+/// The most the soft limit may be raised to under `hard`.
+#[cfg(target_os = "macos")]
+fn ceiling(hard: libc::rlim_t) -> libc::rlim_t {
+    hard.min(max_files_per_process() as libc::rlim_t)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn ceiling(hard: libc::rlim_t) -> libc::rlim_t {
+    hard
 }
 
 /// `kern.maxfilesperproc`, or `OPEN_MAX` when it cannot be read.
@@ -72,7 +79,7 @@ mod tests {
     use super::*;
 
     #[allow(clippy::unnecessary_cast)]
-    fn hard_limit() -> u64 {
+    fn hard_limit() -> libc::rlim_t {
         let mut limit = libc::rlimit {
             rlim_cur: 0,
             rlim_max: 0,
@@ -81,19 +88,19 @@ mod tests {
             unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) },
             0
         );
-        limit.rlim_max as u64
+        limit.rlim_max
     }
 
     #[test]
+    #[allow(clippy::unnecessary_cast)]
     fn the_open_files_limit_is_raised_never_lowered() {
         let (before, after) = raise_open_files_limit().unwrap();
         assert!(after >= before, "{before} -> {after}");
         // Again: already at the most it can be.
         let (again_before, again_after) = raise_open_files_limit().unwrap();
         assert_eq!((again_before, again_after), (after, after));
-        // launchd's 256 (a shell's `ulimit -n 256` alike) is raised to what the system allows.
-        #[cfg(target_os = "macos")]
-        if before < max_files_per_process() && hard_limit() > before {
+        // launchd's 256 (a shell's `ulimit -Sn 256` alike) is raised to what the system allows.
+        if before < ceiling(hard_limit()) as u64 {
             assert!(after > before, "{before} -> {after}");
         }
     }
