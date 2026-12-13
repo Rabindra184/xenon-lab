@@ -63,7 +63,7 @@ const REDACT: &[&str] = &[
     "cookie",
     "set-cookie",
 ];
-const HOP_BY_HOP: &[&str] = &[
+pub(crate) const HOP_BY_HOP: &[&str] = &[
     "proxy-connection",
     "proxy-authorization",
     "keep-alive",
@@ -723,11 +723,13 @@ fn json_merge(original: &[u8], patch: &Value) -> Vec<u8> {
 
 // ── Upstream ─────────────────────────────────────────────────────────────────────────────────────
 
-trait Io: AsyncRead + AsyncWrite + Send + Unpin {}
+pub(crate) trait Io: AsyncRead + AsyncWrite + Send + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> Io for T {}
 
+/// Where a captured connection's requests go: straight out from this machine, or through a
+/// private-network tunnel.
 #[derive(Clone)]
-enum Upstream {
+pub enum Upstream {
     Direct {
         allow_private: bool,
         /// Refuse this machine's own addresses too (iPhone capture); re-read per connection.
@@ -737,10 +739,17 @@ enum Upstream {
 }
 
 impl Upstream {
+    pub fn direct(allow_private: bool, refuse_own: bool) -> Self {
+        Upstream::Direct {
+            allow_private,
+            refuse_own,
+        }
+    }
+
     /// A byte stream to `host:port` with the time its name lookup took (none through a tunnel,
     /// whose far end looks it up), or why not. Direct: the address connected to is the one
     /// checked, never a second lookup.
-    async fn dial(
+    pub(crate) async fn dial(
         &self,
         host: &str,
         port: u16,
@@ -1145,20 +1154,19 @@ impl Capture {
     ) -> tokio::task::JoinHandle<()> {
         let upstream = match tunnel {
             Some(dialer) => Upstream::Tunnel(dialer),
-            None => Upstream::Direct {
-                allow_private: self.config.allow_private,
-                refuse_own: false,
-            },
+            None => Upstream::direct(self.config.allow_private, false),
         };
         tokio::spawn(async move {
             while let Ok((phone, _)) = listener.accept().await {
-                let me = self.clone();
-                let upstream = upstream.clone();
-                tokio::spawn(async move {
-                    me.serve_connection(phone, upstream, None).await;
-                });
+                tokio::spawn(self.clone().serve_one(phone, upstream.clone()));
             }
         })
+    }
+
+    /// One connection from the phone's proxy setting, served until it closes. For a listener
+    /// the capture does not own (an iPhone's port, `ios_listener`).
+    pub async fn serve_one(self: Arc<Self>, phone: TcpStream, upstream: Upstream) {
+        self.serve_connection(phone, upstream, None).await;
     }
 
     /// One HTTP/1.1 connection from the phone: plain (`authority` None) or decrypted.

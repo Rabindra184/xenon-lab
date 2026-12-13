@@ -245,6 +245,11 @@ impl Registry {
         self.phones.get(udid)
     }
 
+    /// Every phone on record.
+    pub fn udids(&self) -> Vec<String> {
+        self.phones.keys().cloned().collect()
+    }
+
     /// Forget phones whose PAC file was last fetched more than 30 days ago.
     pub fn prune(&mut self, now: DateTime<Utc>) {
         let cutoff = now - Duration::days(UNSEEN_AFTER_DAYS);
