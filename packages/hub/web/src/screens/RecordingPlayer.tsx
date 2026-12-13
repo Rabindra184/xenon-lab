@@ -13,8 +13,9 @@ import {
   IconMaximize,
   IconMinimize,
   IconPause,
+  IconMore,
   IconPlay,
-  IconVideo,
+  Menu,
   Segmented,
   Skeleton,
   StatusDot,
@@ -544,25 +545,23 @@ export function Player({
             >
               Download
             </Btn>
-            <Btn
-              variant="secondary"
-              size="sm"
-              icon={<IconVideo size={16} />}
-              disabled={busy}
-              title="This part as a video with its marks and bookmark labels drawn on"
-              onClick={() => act(() => downloadBurnedRecording(session.id, part + 1))}
-            >
-              Burn marks into a copy
-            </Btn>
-            <Btn
-              variant="secondary"
-              size="sm"
-              icon={<IconDownload size={16} />}
-              disabled={busy}
-              onClick={() => act(() => downloadProofBundle({ sessionId: session.id }))}
-            >
-              Proof bundle
-            </Btn>
+            {/* Used less often than a plain download: kept a click away, under "More actions". */}
+            <Menu
+              label="More actions"
+              icon={<IconMore size={16} />}
+              items={[
+                {
+                  label: busy ? 'Working…' : 'Burn marks into a copy',
+                  disabled: busy,
+                  onSelect: () => act(() => downloadBurnedRecording(session.id, part + 1)),
+                },
+                {
+                  label: 'Proof bundle',
+                  disabled: busy,
+                  onSelect: () => act(() => downloadProofBundle({ sessionId: session.id })),
+                },
+              ]}
+            />
           </>
         ),
       )}
@@ -584,14 +583,21 @@ export function Player({
         </div>
       )}
 
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_280px]">
+      <div
+        className={`grid gap-6 ${
+          full ? 'lg:grid-cols-[minmax(0,1fr)_280px]' : 'lg:grid-cols-[auto_minmax(280px,1fr)]'
+        }`}
+      >
         <div className="flex min-w-0 flex-col gap-2">
           <div
             ref={stage}
-            className={`${CARD} flex min-w-0 flex-col overflow-hidden ${full ? 'h-full w-full !rounded-none' : ''}`}
+            className={`${CARD} flex min-w-0 flex-col overflow-hidden ${
+              full ? 'h-full w-full !rounded-none' : 'lg:w-fit lg:min-w-[360px] lg:max-w-[640px]'
+            }`}
           >
+            {/* Only a thin dark margin around the picture, so the list sits beside the phone. */}
             <div
-              className={`flex justify-center px-4 py-6 ${full ? 'min-h-0 flex-1 items-center' : ''}`}
+              className={`flex justify-center p-2 ${full ? 'min-h-0 flex-1 items-center' : ''}`}
               style={{ background: 'var(--rail)' }}
             >
               {src ? (
@@ -796,7 +802,10 @@ export function Player({
         </div>
 
         <section aria-label="Marks and bookmarks" className="min-w-0">
-          <h4 className="m-0 text-sm leading-5 font-semibold tracking-[-0.14px] text-ink">
+          <h4
+            className="m-0 text-sm leading-5 font-semibold text-ink"
+            title={`With the player focused: Space plays or pauses, the arrow keys move 5 seconds, B adds a bookmark${canFull ? ', F is full screen' : ''}.`}
+          >
             Marks and bookmarks
           </h4>
           {moments.length === 0 ? (
@@ -813,11 +822,7 @@ export function Player({
                   pct !== null && known && Math.abs((pct / 100) * duration - position) < 1;
                 const removable = m.kind === 'bookmark' || m.kind === 'mark';
                 return (
-                  <li
-                    key={m.key}
-                    className={`ds-edge flex items-start ${here ? 'bg-canvas' : ''}`}
-                    data-tone={m.kind === 'failed' ? 'error' : undefined}
-                  >
+                  <li key={m.key} className={`flex items-start ${here ? 'bg-canvas' : ''}`}>
                     <button
                       type="button"
                       onClick={() => {
@@ -829,7 +834,7 @@ export function Player({
                       <span className="shrink-0 text-text-muted tabnum">{partOf(m.at)}</span>
                       <span className="min-w-0 [overflow-wrap:anywhere]">
                         {m.kind === 'failed' && (
-                          <span className="inline-flex flex-wrap items-center gap-x-1.5 text-state-error-text">
+                          <span className="inline-flex flex-wrap items-center gap-x-1.5 text-ink">
                             <StatusDot color="var(--state-error)" />
                             Failed: {m.entry.name}
                             {m.entry.detail && <span className="mono">{m.entry.detail}</span>}
@@ -914,9 +919,7 @@ export function Player({
             </Btn>
           </form>
           <p className="m-0 mt-3 text-xs leading-4 text-text-muted">
-            Choose a row to go there. Steps come from the test&rsquo;s step commands. With the
-            player focused: Space plays or pauses, the arrow keys move 5 seconds, B adds a bookmark
-            {canFull ? ', F is full screen' : ''}.
+            Choose a row to go there. Steps come from the test&rsquo;s step commands.
           </p>
         </section>
       </div>

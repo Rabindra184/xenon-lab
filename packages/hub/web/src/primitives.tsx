@@ -1261,11 +1261,14 @@ export interface MenuItem {
 export const Menu = ({
   label,
   icon,
+  text,
   items,
 }: {
   /** Accessible name of the trigger, also its tooltip. */
   label: string;
-  icon: ReactNode;
+  icon?: ReactNode;
+  /** A worded trigger (a secondary button with a chevron) instead of an icon-only one. */
+  text?: ReactNode;
   items: MenuItem[];
 }) => {
   const [open, setOpen] = useState(false);
@@ -1305,14 +1308,20 @@ export const Menu = ({
     <div ref={wrap} style={{ position: 'relative', display: 'inline-flex' }}>
       <button
         type="button"
-        title={label}
-        aria-label={label}
+        title={text ? undefined : label}
+        aria-label={text ? undefined : label}
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
-        className="inline-flex items-center justify-center h-8 w-8 rounded-control text-text-secondary hover:bg-inset hover:text-ink transition-colors duration-150 ease-out"
+        className={
+          text
+            ? 'inline-flex items-center justify-center gap-1.5 h-7 px-2.5 rounded-control border border-line-control bg-raised text-[13px] font-medium text-ink whitespace-nowrap hover:bg-inset hover:border-line-control-strong transition-colors duration-150 ease-out'
+            : 'inline-flex items-center justify-center h-8 w-8 rounded-control text-text-secondary hover:bg-inset hover:text-ink transition-colors duration-150 ease-out'
+        }
       >
         {icon}
+        {text}
+        {text && <IconChevDown size={14} />}
       </button>
       {open && (
         <div

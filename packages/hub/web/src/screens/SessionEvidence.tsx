@@ -15,6 +15,7 @@ import {
   Toggle,
   EmptyState,
   IconCamera,
+  IconChevRight,
   IconMaximize,
   IconMinimize,
   IconTerm,
@@ -44,7 +45,7 @@ import { formatDur, relTime } from '../format';
 import { failureWords, manualStatus } from '../manualSessionModel';
 import { NetworkPanel } from './NetworkPanel';
 import { SessionPerformance } from './SessionPerformance';
-import { BugReportButtons, SessionFailure } from './SessionFailure';
+import { BugReportMenu, SessionFailure } from './SessionFailure';
 import { DeviceLogViewer } from './DeviceLogViewer';
 import {
   entryIndexAt,
@@ -62,16 +63,39 @@ const POLL_MS = 3_000;
 const FULL_KEY = 'xenon.sessionPanel.full';
 
 /**
- * A section of the session panel: a heading, what it holds in one muted line under it, and the
- * section's own controls on the right (they wrap under it on a narrow panel).
+ * A heading in the session panel: what it holds in one muted line under it, and its own controls
+ * on the right (they wrap under it on a narrow panel). A tab has one `page` heading (20px), its
+ * title; everything inside a tab, and every section of the Overview, is a `section` (14px), so
+ * no two headings compete.
  */
-export const sectionHead = (title: string, note?: ReactNode, actions?: ReactNode) => (
-  <div className="mb-3 flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
+export const sectionHead = (
+  title: string,
+  note?: ReactNode,
+  actions?: ReactNode,
+  level: 'page' | 'section' = 'page',
+) => (
+  <div
+    className={`flex flex-wrap items-end justify-between gap-x-4 gap-y-2 ${
+      level === 'page' ? 'mb-3' : 'mb-2'
+    }`}
+  >
     <div className="min-w-0">
-      <h3 className="m-0 text-[20px] leading-7 font-semibold tracking-[-0.4px] text-ink">
-        {title}
-      </h3>
-      {note && <p className="m-0 mt-0.5 text-sm leading-5 text-text-muted tabnum">{note}</p>}
+      {level === 'page' ? (
+        <h3 className="m-0 text-[20px] leading-7 font-semibold tracking-[-0.4px] text-ink">
+          {title}
+        </h3>
+      ) : (
+        <h4 className="m-0 text-sm leading-5 font-semibold text-ink">{title}</h4>
+      )}
+      {note && (
+        <p
+          className={`m-0 mt-0.5 leading-5 text-text-muted tabnum ${
+            level === 'page' ? 'text-sm' : 'text-[13px]'
+          }`}
+        >
+          {note}
+        </p>
+      )}
     </div>
     {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
   </div>
@@ -244,14 +268,11 @@ function Shot({ id, label, maxHeight }: { id: string; label: string; maxHeight?:
   );
 }
 
-const STAGE_STATE: Record<
-  StageState,
-  { tone: 'ok' | 'error' | 'busy' | 'off'; word: string; text: string }
-> = {
-  done: { tone: 'ok', word: 'Done', text: 'var(--state-ok-text)' },
-  failed: { tone: 'error', word: 'Failed', text: 'var(--state-error-text)' },
-  running: { tone: 'busy', word: 'Running', text: 'var(--state-busy-text)' },
-  not_reached: { tone: 'off', word: 'Not reached', text: 'var(--state-off-text)' },
+const STAGE_STATE: Record<StageState, { tone: 'ok' | 'error' | 'busy' | 'off'; word: string }> = {
+  done: { tone: 'ok', word: 'Done' },
+  failed: { tone: 'error', word: 'Failed' },
+  running: { tone: 'busy', word: 'Running' },
+  not_reached: { tone: 'off', word: 'Not reached' },
 };
 
 /**
@@ -271,7 +292,7 @@ function ExecutionStages({
   const title = running ? 'Where it is' : 'Where it stopped';
   return (
     <section aria-label={title}>
-      {sectionHead(title)}
+      {sectionHead(title, undefined, undefined, 'section')}
       <ol
         className={`m-0 grid list-none grid-cols-1 divide-y divide-line overflow-hidden p-0 sm:grid-cols-3 sm:divide-x sm:divide-y-0 ${CARD}`}
       >
@@ -288,7 +309,7 @@ function ExecutionStages({
                 </span>
               </span>
               <span className="mt-1">
-                <Status tone={state.tone} style={{ fontSize: 13, color: state.text }}>
+                <Status tone={state.tone} style={{ fontSize: 13, color: 'var(--text-primary)' }}>
                   {state.word}
                 </Status>
               </span>
@@ -310,12 +331,9 @@ function ExecutionStages({
             </>
           );
           return (
-            <li
-              key={st.key}
-              className="ds-edge min-w-0"
-              data-tone={stoppedHere ? 'error' : undefined}
-              aria-current={stoppedHere ? 'step' : undefined}
-            >
+            // The dot and word say where it failed; the red edge is kept for the header and the
+            // failing command's row, so it stands out there.
+            <li key={st.key} className="min-w-0" aria-current={stoppedHere ? 'step' : undefined}>
               {st.entryId ? (
                 <button
                   type="button"
@@ -444,6 +462,18 @@ function SummaryLine({
  * rest newest first, each named by the timeline row it was taken at. A shot opens at full size
  * under the grid.
  */
+/** A disclosure's chevron: right when shut, down when open. */
+const LogChevron = ({ open }: { open: boolean }) => (
+  <span
+    aria-hidden="true"
+    className={`inline-flex flex-none text-text-muted transition-transform duration-150 ease-out ${
+      open ? 'rotate-90' : ''
+    }`}
+  >
+    <IconChevRight size={14} />
+  </span>
+);
+
 function ScreenshotGallery({
   shots,
   entries,
@@ -483,78 +513,150 @@ function ScreenshotGallery({
     .sort((a, b) =>
       a.failed !== b.failed ? (a.failed ? -1 : 1) : b.shot.createdAt - a.shot.createdAt,
     );
-  const lead = cards[0]?.failed ? cards[0].shot.id : null;
+  const lead = cards[0]?.failed ? cards[0] : null;
+  const others = lead ? cards.slice(1) : cards;
+  const at = (c: (typeof cards)[number]) =>
+    c.entry ? c.entry.at : new Date(c.shot.createdAt).toISOString();
+  // A shot's name: its row number as an identifier, the command or step in words.
+  const name = (c: (typeof cards)[number]) =>
+    c.entry ? (
+      <>
+        <span className="mono text-text-muted">#{c.entry.seq}</span>{' '}
+        {c.entry.kind === 'step' ? `Step: ${c.entry.name}` : c.entry.name}
+      </>
+    ) : (
+      c.shot.name
+    );
+  const when = (c: (typeof cards)[number]) => (
+    <>
+      <span className="tabnum">{clock(at(c), start)}</span> ·{' '}
+      <span className="tabnum">{new Date(at(c)).toLocaleTimeString()}</span>
+    </>
+  );
+  // "Earlier" when every other shot was taken before the failure, as they nearly always are.
+  const earlier = !!lead && others.every((c) => Date.parse(at(c)) <= Date.parse(at(lead)));
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-start gap-4 sm:gap-6">
-        {cards.map(({ shot, entry, failed: bad }) => {
-          const at = entry ? entry.at : new Date(shot.createdAt).toISOString();
-          return (
-            <figure
-              key={shot.id}
-              className={`group m-0 min-w-0 ${
-                shot.id === lead ? 'w-full sm:w-[320px]' : 'w-[calc(50%-8px)] sm:w-[220px]'
-              }`}
+      {lead && (
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:gap-6">
+          <figure className={`m-0 w-full flex-none overflow-hidden sm:w-[320px] ${CARD}`}>
+            <button
+              type="button"
+              aria-pressed={open === lead.shot.id}
+              onClick={() => setOpen(open === lead.shot.id ? null : lead.shot.id)}
+              title={open === lead.shot.id ? 'Hide the full size' : 'Show at full size'}
+              className="block w-full bg-inset"
             >
-              <div className={`relative overflow-hidden ${CARD}`}>
-                <button
-                  type="button"
-                  aria-pressed={open === shot.id}
-                  onClick={() => setOpen(open === shot.id ? null : shot.id)}
-                  title={open === shot.id ? 'Hide the full size' : 'Show at full size'}
-                  className="block w-full bg-inset"
-                >
-                  <ShotImage id={shot.id} label={shot.name} />
-                </button>
-                <div className="absolute right-2 top-2 transition-opacity duration-150 ease-out focus-within:opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100">
-                  <Btn
-                    variant="secondary"
-                    size="sm"
-                    icon={<IconDownload size={14} />}
-                    onClick={() => onDownload(shot.id)}
+              <ShotImage id={lead.shot.id} label={lead.shot.name} />
+            </button>
+          </figure>
+          <div className="min-w-0 flex-1">
+            <p className="m-0 text-sm leading-5 font-medium text-ink [overflow-wrap:anywhere]">
+              {name(lead)}
+              {lead.entry?.detail && (
+                <span className="mono font-normal text-text-secondary"> {lead.entry.detail}</span>
+              )}
+            </p>
+            {lead.entry && (
+              <p className="m-0 mt-1">
+                <Status tone="error" style={{ fontSize: 13, color: 'var(--text-primary)' }}>
+                  {[lead.entry.status, lead.entry.error].filter(Boolean).join(' ') || 'Failed'}
+                </Status>
+              </p>
+            )}
+            <p className="m-0 mt-1 text-xs leading-4 text-text-muted">{when(lead)}</p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              {lead.entry && (
+                <Btn variant="secondary" size="sm" onClick={() => onShowInTimeline(lead.entry!.id)}>
+                  Show in timeline
+                </Btn>
+              )}
+              <Btn
+                variant="secondary"
+                size="sm"
+                icon={<IconDownload size={14} />}
+                onClick={() => onDownload(lead.shot.id)}
+              >
+                Download
+              </Btn>
+            </div>
+          </div>
+        </div>
+      )}
+      {others.length > 0 && (
+        <div>
+          {lead &&
+            sectionHead(earlier ? 'Earlier' : 'Other screenshots', undefined, undefined, 'section')}
+          {/* One size for every shot, so the captions line up whatever each screen's shape. */}
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4">
+            {others.map((c) => (
+              <figure key={c.shot.id} className="group m-0 min-w-0">
+                <div className={`relative aspect-[9/16] overflow-hidden bg-inset ${CARD}`}>
+                  <button
+                    type="button"
+                    aria-pressed={open === c.shot.id}
+                    onClick={() => setOpen(open === c.shot.id ? null : c.shot.id)}
+                    title={open === c.shot.id ? 'Hide the full size' : 'Show at full size'}
+                    className="block h-full w-full"
                   >
-                    Download
-                  </Btn>
+                    <ShotImage
+                      id={c.shot.id}
+                      label={c.shot.name}
+                      className="block h-full w-full object-cover object-top"
+                    />
+                  </button>
+                  <div className="absolute right-2 top-2 transition-opacity duration-150 ease-out focus-within:opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100">
+                    <Btn
+                      variant="secondary"
+                      size="sm"
+                      icon={<IconDownload size={14} />}
+                      title="Download"
+                      ariaLabel="Download"
+                      onClick={() => onDownload(c.shot.id)}
+                    />
+                  </div>
                 </div>
-              </div>
-              <figcaption className="mt-2.5">
-                <p className="m-0 flex min-w-0 items-center gap-1.5 text-[13px] leading-5">
-                  {bad && <StatusDot color={STATE_COLOR.error} />}
-                  <span className="mono truncate text-ink" title={entry ? entry.name : shot.name}>
-                    {entry
-                      ? `#${entry.seq} ${entry.kind === 'step' ? `Step: ${entry.name}` : entry.name}`
-                      : shot.name}
-                  </span>
-                  {bad && <span className="flex-none text-state-error-text">· failed</span>}
-                </p>
-                <p className="m-0 mt-0.5 text-xs leading-4 text-text-muted">
-                  <span className="tabnum">{clock(at, start)}</span> ·{' '}
-                  <span className="tabnum">{new Date(at).toLocaleTimeString()}</span>
-                  {entry && (
-                    <>
-                      {' · '}
-                      <button
-                        type="button"
-                        onClick={() => onShowInTimeline(entry.id)}
-                        className="text-focus hover:underline"
-                      >
-                        Show in timeline
-                      </button>
-                    </>
-                  )}
-                </p>
-              </figcaption>
-            </figure>
-          );
-        })}
-      </div>
+                <figcaption className="mt-2">
+                  <p className="m-0 flex min-w-0 items-center gap-1.5 text-[13px] leading-5 text-ink">
+                    {c.failed && <StatusDot color={STATE_COLOR.error} />}
+                    <span className="truncate">{name(c)}</span>
+                  </p>
+                  <p className="m-0 mt-0.5 text-xs leading-4 text-text-muted">
+                    {when(c)}
+                    {c.entry && (
+                      <>
+                        {' · '}
+                        <button
+                          type="button"
+                          onClick={() => onShowInTimeline(c.entry!.id)}
+                          className="text-focus hover:underline"
+                        >
+                          Timeline
+                        </button>
+                      </>
+                    )}
+                  </p>
+                </figcaption>
+              </figure>
+            ))}
+          </div>
+        </div>
+      )}
       {opened && <Shot id={opened.id} label={opened.name} />}
     </div>
   );
 }
 
 /** A screenshot at its own shape, as wide as its frame, from the same short-lived link. */
-function ShotImage({ id, label }: { id: string; label: string }) {
+function ShotImage({
+  id,
+  label,
+  className = 'block h-auto w-full',
+}: {
+  id: string;
+  label: string;
+  className?: string;
+}) {
   const [src, setSrc] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
@@ -566,7 +668,7 @@ function ShotImage({ id, label }: { id: string; label: string }) {
     };
   }, [id]);
   return src ? (
-    <img src={src} alt={label} loading="lazy" className="block h-auto w-full" />
+    <img src={src} alt={label} loading="lazy" className={className} />
   ) : (
     // A phone's shape while the link is fetched, so the grid does not jump.
     <div className="aspect-[9/19] w-full animate-pulse bg-inset" />
@@ -609,7 +711,7 @@ function Details({
   // Two columns on a wide panel: the last row's cells (one or two) draw no line under them.
   const lastRow = rows.length % 2 === 0 ? 2 : 1;
   return (
-    <dl className={`m-0 grid px-4 sm:px-5 md:grid-cols-2 md:gap-x-10 ${CARD}`}>
+    <dl className="m-0 grid border-t border-line md:grid-cols-2 md:gap-x-10">
       {rows.map(([k, v], i) => (
         <div
           key={k}
@@ -1019,7 +1121,7 @@ export function SessionEvidence({
       {/* The result edge of the row it opened from, carried into the panel's header. */}
       <header className="flex-none border-b border-line bg-raised px-4 pt-5 sm:px-6 lg:px-8">
         {/* The header shares the body's column, so the title and the content start together. */}
-        <div className="mx-auto w-full max-w-[1000px]">
+        <div className="w-full max-w-[1000px]">
           <div className="flex items-start gap-3">
             <div
               className="ds-edge min-w-0 flex-1 pl-3"
@@ -1054,6 +1156,7 @@ export function SessionEvidence({
               </p>
               {running && can('devices:control') && <RecordingControls sessionId={session.id} />}
             </div>
+            {!running && <BugReportMenu sessionId={session.id} />}
             {mayInspect && (
               <Btn
                 variant="secondary"
@@ -1115,11 +1218,7 @@ export function SessionEvidence({
               >
                 {label}
                 {count !== undefined && count > 0 && (
-                  <span
-                    className={`inline-flex items-center gap-1 tabnum font-normal ${
-                      alert ? 'text-state-error-text' : 'text-text-muted'
-                    }`}
-                  >
+                  <span className="inline-flex items-center gap-1 tabnum font-normal text-text-muted">
                     {alert && <StatusDot color={STATE_COLOR.error} size={6} />}
                     {count.toLocaleString()}
                     {alert && ` ${alert}`}
@@ -1138,8 +1237,9 @@ export function SessionEvidence({
         aria-labelledby={`evidence-tab-${tab}`}
         className="flex-1 overflow-y-auto bg-canvas px-4 py-6 sm:px-6 lg:px-8"
       >
-        {/* The page's own column, as wide as a reader takes in at once even at full width. */}
-        <div className="mx-auto flex w-full max-w-[1000px] flex-col gap-8">
+        {/* The page's own column, one width on every tab and set under the tab strip, so
+            switching tabs never moves the content: as wide as a reader takes in at once. */}
+        <div className="flex w-full max-w-[1000px] flex-col gap-8">
           {failure && <FieldError>{failure}</FieldError>}
 
           {tab === 'summary' && (
@@ -1197,10 +1297,8 @@ export function SessionEvidence({
                 }}
               />
 
-              {!running && <BugReportButtons sessionId={session.id} />}
-
               <section aria-label="Details">
-                {sectionHead('Details')}
+                {sectionHead('Details', undefined, undefined, 'section')}
                 <Details session={session} />
               </section>
             </>
@@ -1261,12 +1359,9 @@ export function SessionEvidence({
                           const bad = failed(e);
                           // The error opens under its row, across the columns, as one block.
                           const detail = bad && e.kind === 'command';
-                          const tone =
-                            e.kind === 'command' || isVerdictEntry(e)
-                              ? bad
-                                ? 'error'
-                                : 'ok'
-                              : undefined;
+                          // Only the failing command carries the edge: a passing row's green
+                          // dot already says so, and one red edge stands out in a long run.
+                          const tone = detail ? 'error' : undefined;
                           return (
                             <Fragment key={e.id}>
                               <tr
@@ -1396,7 +1491,7 @@ export function SessionEvidence({
                                   <td className="hidden sm:table-cell" />
                                   <td colSpan={4} style={{ paddingTop: 0, paddingBottom: 12 }}>
                                     {e.error && (
-                                      <p className="m-0 text-[13px] leading-5 text-state-error-text">
+                                      <p className="m-0 text-[13px] leading-5 font-medium text-ink">
                                         {e.status} {e.error}
                                       </p>
                                     )}
@@ -1467,7 +1562,12 @@ export function SessionEvidence({
             <>
               {crashes.length > 0 && (
                 <section aria-label="Crashes">
-                  {sectionHead('Crashes', crashNote(crashes.length, crashes.length - appCrashes))}
+                  {sectionHead(
+                    'Crashes',
+                    crashNote(crashes.length, crashes.length - appCrashes),
+                    undefined,
+                    'section',
+                  )}
                   <CrashList
                     crashes={crashes}
                     logs={logs}
@@ -1499,24 +1599,23 @@ export function SessionEvidence({
                     <ul className={`m-0 list-none overflow-hidden p-0 ${CARD}`}>
                       {testLog.length > 0 && (
                         <li>
-                          <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2.5">
-                            <p className="m-0 min-w-0 flex-1 truncate text-[13px] leading-5">
+                          {/* The whole row opens and closes its log; the chevron says which. */}
+                          <button
+                            type="button"
+                            aria-expanded={openLog === TEST_LOG}
+                            onClick={() => setOpenLog(openLog === TEST_LOG ? null : TEST_LOG)}
+                            className="flex min-w-0 flex-1 items-center gap-2 bg-transparent py-2.5 pl-3 pr-2 text-left text-[13px] leading-5 transition-colors duration-150 ease-out hover:bg-canvas w-full pr-4"
+                          >
+                            <LogChevron open={openLog === TEST_LOG} />
+                            <span className="min-w-0 flex-1 truncate">
                               <span className="font-medium text-ink">Test log</span>
                               <span className="text-text-faint"> · </span>
                               <span className="tabnum text-text-muted">
                                 {testLog.length} {testLog.length === 1 ? 'line' : 'lines'} the test
                                 wrote
                               </span>
-                            </p>
-                            <Btn
-                              variant="secondary"
-                              size="sm"
-                              aria-expanded={openLog === TEST_LOG}
-                              onClick={() => setOpenLog(openLog === TEST_LOG ? null : TEST_LOG)}
-                            >
-                              {openLog === TEST_LOG ? 'Hide' : 'Show'}
-                            </Btn>
-                          </div>
+                            </span>
+                          </button>
                           {openLog === TEST_LOG && (
                             <div className="border-t border-line px-4 pb-4 pt-3">
                               <TestLogViewer
@@ -1535,38 +1634,35 @@ export function SessionEvidence({
                             i > 0 || testLog.length > 0 ? 'border-t border-line' : undefined
                           }
                         >
-                          <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2.5">
-                            <p className="m-0 min-w-0 flex-1 truncate text-[13px] leading-5">
-                              <span className="font-medium text-ink">
-                                {isAppiumLog(l.name)
-                                  ? 'Appium log'
-                                  : isCrashReport(l.name)
-                                    ? 'Crash report'
-                                    : 'Device log'}
+                          <div className="flex items-center pr-2">
+                            <button
+                              type="button"
+                              aria-expanded={openLog === l.id}
+                              onClick={() => setOpenLog(openLog === l.id ? null : l.id)}
+                              className="flex min-w-0 flex-1 items-center gap-2 bg-transparent py-2.5 pl-3 pr-2 text-left text-[13px] leading-5 transition-colors duration-150 ease-out hover:bg-canvas"
+                            >
+                              <LogChevron open={openLog === l.id} />
+                              <span className="min-w-0 flex-1 truncate">
+                                <span className="font-medium text-ink">
+                                  {isAppiumLog(l.name)
+                                    ? 'Appium log'
+                                    : isCrashReport(l.name)
+                                      ? 'Crash report'
+                                      : 'Device log'}
+                                </span>
+                                <span className="text-text-faint"> · </span>
+                                <span className="mono text-text-secondary">{l.name}</span>
+                                <span className="text-text-faint"> · </span>
+                                <span className="tabnum text-text-muted">{formatSize(l.size)}</span>
                               </span>
-                              <span className="text-text-faint"> · </span>
-                              <span className="mono text-text-secondary">{l.name}</span>
-                              <span className="text-text-faint"> · </span>
-                              <span className="tabnum text-text-muted">{formatSize(l.size)}</span>
-                            </p>
-                            <div className="flex gap-2">
-                              <Btn
-                                variant="secondary"
-                                size="sm"
-                                aria-expanded={openLog === l.id}
-                                onClick={() => setOpenLog(openLog === l.id ? null : l.id)}
-                              >
-                                {openLog === l.id ? 'Hide' : 'Show'}
-                              </Btn>
-                              <Btn
-                                variant="secondary"
-                                size="sm"
-                                icon={<IconDownload size={14} />}
-                                onClick={() => void download(l.id)}
-                              >
-                                Download
-                              </Btn>
-                            </div>
+                            </button>
+                            <Btn
+                              variant="ghost"
+                              size="sm"
+                              icon={<IconDownload size={14} />}
+                              title={`Download ${l.name}`}
+                              onClick={() => void download(l.id)}
+                            />
                           </div>
                           {openLog === l.id && (
                             <div ref={viewerRef} className="border-t border-line px-4 pb-4 pt-3">

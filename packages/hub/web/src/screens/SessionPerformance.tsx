@@ -173,21 +173,15 @@ function Chart({
 
   return (
     <div className={`${CARD} min-w-0 overflow-hidden px-4 pb-4 pt-3.5 sm:px-5`}>
-      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-        <h4 className="m-0 text-sm font-semibold leading-5 text-ink">{series.label}</h4>
-        <span aria-hidden="true" className="flex items-center gap-3 text-xs text-text-muted">
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-0.5 w-3 rounded-full" style={{ background: series.color }} />
-            This run
-          </span>
-          {limit && (
-            <span className="inline-flex items-center gap-1.5">
-              <span className="w-3 border-t border-dashed border-text-muted" />
-              Peak limit
-            </span>
-          )}
-        </span>
-      </div>
+      {/* The heading names the line; the limit is named once, on its own dashed line. */}
+      <h4 className="m-0 flex items-center gap-2 text-sm font-semibold leading-5 text-ink">
+        <span
+          aria-hidden="true"
+          className="h-0.5 w-3 rounded-full"
+          style={{ background: series.color }}
+        />
+        {series.label}
+      </h4>
       <p className="m-0 mt-0.5 text-[13px] leading-5 text-text-secondary tabnum">{facts}</p>
 
       <div
@@ -230,7 +224,7 @@ function Chart({
                   className="absolute right-0 -translate-y-full pb-0.5 text-xs text-text-muted tabnum"
                   style={{ top: `${yAt(limit.limit)}%` }}
                 >
-                  {fmt(limit.limit, unit)}
+                  Peak limit {fmt(limit.limit, unit)}
                 </span>
               </>
             )}
@@ -256,7 +250,7 @@ function Chart({
                   style={{ left: `${failPct}%` }}
                 />
                 <span
-                  className={`absolute top-0 inline-flex items-center gap-1 whitespace-nowrap bg-raised text-xs text-state-error-text tabnum ${
+                  className={`absolute top-0 inline-flex items-center gap-1 whitespace-nowrap bg-raised text-xs text-ink tabnum ${
                     failPct < 50 ? 'pl-1.5' : '-translate-x-full pr-1.5'
                   }`}
                   style={{ left: `${failPct}%` }}
@@ -438,14 +432,8 @@ export function SessionPerformance({
     ),
   ].filter(Boolean);
 
+  // The limits are named on their charts' lines and in the Limits table, not here as well.
   const caption = [
-    limits.length > 0 &&
-      `Limits: ${limits
-        .map((c) => {
-          const [name, unit] = METRIC_WORDS[c.metric] ?? [c.metric, '%'];
-          return `${name} ${STAT_WORDS[c.stat as keyof typeof STAT_WORDS] ?? c.stat} ${fmt(c.limit, unit)}`;
-        })
-        .join(', ')}`,
     samples.length > 0 &&
       `Sampled every ${Math.round(intervalMs / 1000)} s, times from the first sample`,
   ].filter((s): s is string => !!s);

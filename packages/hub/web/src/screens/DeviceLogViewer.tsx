@@ -165,36 +165,44 @@ export function DeviceLogViewer({
           {segment('warn', `Warnings and errors ${(counts.warn + counts.error).toLocaleString()}`)}
           {segment('error', `Errors ${counts.error.toLocaleString()}`)}
         </div>
-        {canNear && (
+        {/* Finding on the left, acting on the right; the level filter's All already counts the
+            lines, so a count is said only when it adds something (a cut, or a search). */}
+        <div className="ml-auto flex items-center gap-2">
+          {canNear && (
+            <Btn
+              variant="outline"
+              size="sm"
+              active={near}
+              aria-pressed={near}
+              onClick={() => setNear((v) => !v)}
+              title="Only the lines from 10 s before the first failed command to 5 s after it"
+            >
+              Near the failure
+            </Btn>
+          )}
           <Btn
             variant="outline"
             size="sm"
-            active={near}
-            aria-pressed={near}
-            onClick={() => setNear((v) => !v)}
-            title="Only the lines from 10 s before the first failed command to 5 s after it"
+            icon={<IconCopy size={14} />}
+            disabled={shown.length === 0}
+            title="Copy the lines shown, as filtered"
+            onClick={copyShown}
           >
-            Near the failure
+            Copy
           </Btn>
-        )}
-        <span className="ml-auto text-xs leading-4 text-text-muted tabnum">
+        </div>
+      </div>
+      {(matching.length > SHOWN ||
+        tail.from > 0 ||
+        (q.trim() && matching.length < lines.length)) && (
+        <p className="m-0 text-xs leading-4 text-text-muted tabnum">
           {matching.length > SHOWN
             ? `Last ${SHOWN.toLocaleString()} of ${matching.length.toLocaleString()} matching lines`
-            : `${matching.length.toLocaleString()} lines`}
+            : `${matching.length.toLocaleString()} matching ${matching.length === 1 ? 'line' : 'lines'}`}
           {tail.from > 0 &&
             ` · the last ${formatSize(tail.size - tail.from)} of ${formatSize(tail.size)}; download for all of it`}
-        </span>
-        <Btn
-          variant="outline"
-          size="sm"
-          icon={<IconCopy size={14} />}
-          disabled={shown.length === 0}
-          title="Copy the lines shown, as filtered"
-          onClick={copyShown}
-        >
-          Copy
-        </Btn>
-      </div>
+        </p>
+      )}
       <div
         ref={box}
         role="log"
