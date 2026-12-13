@@ -7,6 +7,7 @@ import { Btn, FieldError, IconAlert, IconCopy, IconDownload, Skeleton } from '..
 import { downloadBugReport, fetchSessionFailure, fetchSessionTestCases } from '../api';
 import type { SessionFailure as Failure, SessionTestCase, TimelineEntry } from '../types';
 import { CARD, sectionHead } from './SessionEvidence';
+import { showsReason } from '../failureModel';
 
 interface Runbook {
   label: string;
@@ -121,12 +122,6 @@ export const commandLine = (e: TimelineEntry) =>
   [e.name, e.detail, `→ ${e.status ?? '—'}`, e.error].filter(Boolean).join(' ') +
   (e.message ? `: ${e.message}` : '');
 
-/**
- * A reason that is only the Hub's own code for how the session ended (`test_failed`): the
- * category says it in words, so the card leaves it out. The copied text keeps it.
- */
-const isReasonCode = (reason: string) => /^[a-z][a-z0-9_]*$/.test(reason.trim());
-
 /** At most this many failed tests are named; the rest are counted. */
 const FAILED_TESTS_SHOWN = 3;
 
@@ -238,7 +233,8 @@ export function SessionFailure({
 
   if (!failed) return null;
   const runbook = data?.category ? (RUNBOOKS[data.category] ?? RUNBOOKS.UNKNOWN!) : null;
-  const steps = runbook && runbook !== RUNBOOKS.UNKNOWN ? runbook.steps : [];
+  const known = !!runbook && runbook !== RUNBOOKS.UNKNOWN;
+  const steps = runbook && known ? runbook.steps : [];
   const copy = () => {
     if (!data) return;
     void navigator.clipboard
@@ -264,16 +260,22 @@ export function SessionFailure({
               <div className="min-w-0">
                 {label('Category')}
                 <p className="m-0 mt-0.5 flex flex-wrap items-baseline gap-x-2.5">
-                  <span className="text-sm leading-5 font-semibold text-ink" title={runbook?.means}>
+                  <span className="text-sm leading-5 font-semibold text-ink">
                     {runbook ? runbook.label : 'Filing…'}
                   </span>
+                  {/* As the Hub stores it: the code the API, webhooks and filters use. */}
                   {data.category && (
-                    <code className="mono text-[13px] text-text-muted">
-                      {data.category.toLowerCase()}
-                    </code>
+                    <code className="mono text-[13px] text-text-muted">{data.category}</code>
                   )}
                 </p>
-                {data.reason && !isReasonCode(data.reason) && (
+                {runbook && (
+                  <p className="m-0 mt-1 text-[13px] leading-5 text-text-muted">{runbook.means}</p>
+                )}
+                {showsReason(data.reason, {
+                  knownCategory: known,
+                  failedTests: failedTests.length,
+                  failedCommand: !!firstFailed,
+                }) && (
                   <p className="m-0 mt-1 text-[13px] leading-5 text-text-secondary [overflow-wrap:anywhere]">
                     {data.reason}
                   </p>

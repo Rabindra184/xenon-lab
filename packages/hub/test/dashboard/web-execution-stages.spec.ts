@@ -71,6 +71,15 @@ describe('Where a session got to, from its timeline (executionStages.ts)', () =>
     expect(stages![2]).to.include({ state: 'failed', note: 'lease expired', entryId: ended.id });
   });
 
+  it('says no command failed when the run failed only at its end', () => {
+    const create = entry({ name: 'new session' });
+    const ok = entry({ name: 'find element' });
+    const ended = entry({ kind: 'status', name: 'session ended', detail: 'lease expired' });
+    const stages = executionStages({ status: 'failed', endedAt: 5 }, [create, ok, ended]);
+    expect(states(stages)).to.deep.equal(['started:done', 'commands:done', 'ended:failed']);
+    expect(stages![1]).to.include({ note: 'None failed', entryId: ok.id });
+  });
+
   it('shows a running session at its commands, with its end not reached', () => {
     const create = entry({ name: 'new session' });
     const one = entry({ name: 'get source' });
