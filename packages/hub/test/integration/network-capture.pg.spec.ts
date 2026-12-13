@@ -58,6 +58,7 @@ const PEM =
   async function start(
     capabilities: string[] = ['automation.start', 'network.capture'],
     supportedCommands = COMMANDS,
+    platform: 'android' | 'ios' = 'android',
   ) {
     const app = express();
     server = http.createServer(app);
@@ -96,7 +97,7 @@ const PEM =
       captureCaPem: PEM,
     });
     const stored = once(gateway, 'inventory');
-    node.inventory([{ udid: 'pixel', capabilities }] as any);
+    node.inventory([{ udid: 'pixel', platform, capabilities }] as any);
     await stored;
   }
 
@@ -234,10 +235,6 @@ const PEM =
 
   it('refuses what cannot be captured, leasing nothing', async () => {
     await start();
-    const ios = await open({ platformName: 'iOS', 'xe:interceptor': { enabled: true } }).expect(
-      400,
-    );
-    expect(ios.body.value.message).to.contain('Android');
     const offline = await open({ 'xe:interceptor': {}, 'xe:networkProfile': 'Offline' }).expect(
       400,
     );
@@ -251,6 +248,26 @@ const PEM =
     const id = (await open({}).expect(200)).body.value.sessionId;
     await script(id, 'getRequests').expect(400);
     await quit(id);
+  });
+
+  it('asks for network.capture on an iPhone too, and matches only an iPhone that lists it', async () => {
+    await start(['automation.start'], COMMANDS, 'ios');
+    const without = await open({ platformName: 'iOS', 'xe:interceptor': { enabled: true } });
+    // Not refused for being an iPhone: queued, then no device that can capture.
+    expect(without.status).to.not.equal(400);
+    expect(without.status).to.be.at.least(500);
+    expect(node.commands.filter((c) => c.command_type === 'lease.grant')).to.have.length(0);
+    await node.crash();
+    await gateway.close();
+    await new Promise((resolve) => server.close(resolve));
+    await db.sessionRequest.deleteMany();
+    await start(['automation.start', 'network.capture'], COMMANDS, 'ios');
+    const id = (
+      await open({ platformName: 'iOS', 'xe:interceptor': { enabled: true } }).expect(200)
+    ).body.value.sessionId;
+    const started = node.commands.find((c) => c.command_type === 'automation.start');
+    expect(started?.params.capture).to.be.an('object');
+    await quit(id).expect(200);
   });
 
   it('never runs a capturing session uncaptured', async () => {

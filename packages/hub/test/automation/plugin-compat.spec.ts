@@ -391,6 +391,15 @@ describe('Execute commands written for the Xenon plugin', () => {
       'xenon:airplaneMode',
     );
     expect(captureRefusal({ platformName: 'Android', 'xenon:airplaneMode': false })).to.equal(null);
+    // An iPhone is no longer refused for being one; the capability decides which device is matched.
+    expect(captureRefusal({ platformName: 'iOS' })).to.equal(null);
+    expect(captureRefusal({ 'appium:platformName': 'iOS' })).to.equal(null);
+    expect(captureRefusal({ platformName: 'iOS', 'xenon:networkProfile': 'Offline' })).to.contain(
+      'Offline',
+    );
+    expect(captureRefusal({ platformName: 'iOS', 'xenon:airplaneMode': true })).to.contain(
+      'xenon:airplaneMode',
+    );
   });
 
   it('reads a verdict as an object or as two arguments, in any case', () => {
