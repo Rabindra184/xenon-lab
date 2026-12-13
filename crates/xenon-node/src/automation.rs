@@ -2086,6 +2086,77 @@ mod tests {
         );
     }
 
+    /// The session's end lets the iPhone go before the stop is done (a cleanup waits on it),
+    /// whether or not its HAR has anywhere to go.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_session_end_lets_the_iphone_go_before_the_stop_is_done() {
+        use crate::process_tree::test_support;
+        let udid = "00008150-ENDS";
+        let (_automation, proxies, dir) = ios_capturing(udid, true);
+        let ca = crate::capture::CaptureCa::load_or_create(&dir.path().join("node.json")).unwrap();
+        let new_capture = |id: &str| {
+            let config = crate::capture::parse_config(&object(json!({ "capture": {} })))
+                .unwrap()
+                .unwrap();
+            crate::capture::Capture::new(
+                id,
+                config,
+                ca.clone(),
+                crate::capture::client_config(&[]).unwrap(),
+            )
+            .unwrap()
+        };
+        let capture = new_capture("s-1");
+        let phone = proxies.capture(udid, capture.clone()).unwrap();
+        let appium_dir = tempfile::tempdir().unwrap();
+        let mut sessions = Sessions::default();
+        sessions.live.insert(
+            "t1".into(),
+            Running {
+                device: udid.into(),
+                task: tokio::spawn(std::future::pending::<()>()).abort_handle(),
+                trace: None,
+                appium: ProcessTree::spawn(
+                    test_support::fake_appium(appium_dir.path(), "plain"),
+                    Duration::from_millis(800),
+                )
+                .unwrap(),
+                wda: None,
+                logs: None,
+                debug_log: None,
+                net: None,
+                capture: Some(CaptureRun {
+                    capture: capture.clone(),
+                    session_id: "s-1".into(),
+                    uploads: None,
+                    phone: Some(phone),
+                }),
+                metrics: None,
+                app: None,
+            },
+        );
+        assert!(proxies.attach(udid, new_capture("other")).is_err());
+        let (count, gone) = sessions.stop_where(|_, device| device == udid);
+        assert_eq!(count, 1);
+        gone.await;
+        assert!(capture.is_closed());
+        // No traffic reached the phone's port during the session: the HAR says so.
+        assert_eq!(
+            capture.har()["log"]["comment"],
+            format!(
+                "{} {}",
+                crate::capture::NO_TRAFFIC,
+                crate::capture::OPENED_BEFORE
+            )
+        );
+        drop(
+            proxies
+                .attach(udid, new_capture("next"))
+                .expect("the phone is free once the stop is done"),
+        );
+    }
+
     /// docs/adr/0040: the span of an automation.start joins the Hub's create span named in its
     /// `trace`, and a failed start is an error.
     #[tokio::test(flavor = "current_thread")]
