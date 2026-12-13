@@ -59,7 +59,7 @@ describe('Where a session got to, from its timeline (executionStages.ts)', () =>
     const end = entry({ name: 'end session', method: 'DELETE' });
     const stages = executionStages({ status: 'failed', endedAt: 3 }, [create, ok, bad, later, end]);
     expect(states(stages)).to.deep.equal(['started:done', 'commands:failed', 'ended:failed']);
-    expect(stages![1]).to.include({ note: '3 commands, 2 failed', entryId: bad.id });
+    expect(stages![1]).to.include({ note: `Stopped at #${bad.seq} click`, entryId: bad.id });
     expect(stages![2]).to.include({ note: 'Ended by the test', entryId: end.id });
   });
 
@@ -71,11 +71,20 @@ describe('Where a session got to, from its timeline (executionStages.ts)', () =>
     expect(stages![2]).to.include({ state: 'failed', note: 'lease expired', entryId: ended.id });
   });
 
+  it('says no command failed when the run failed only at its end', () => {
+    const create = entry({ name: 'new session' });
+    const ok = entry({ name: 'find element' });
+    const ended = entry({ kind: 'status', name: 'session ended', detail: 'lease expired' });
+    const stages = executionStages({ status: 'failed', endedAt: 5 }, [create, ok, ended]);
+    expect(states(stages)).to.deep.equal(['started:done', 'commands:done', 'ended:failed']);
+    expect(stages![1]).to.include({ note: 'None failed', entryId: ok.id });
+  });
+
   it('shows a running session at its commands, with its end not reached', () => {
     const create = entry({ name: 'new session' });
     const one = entry({ name: 'get source' });
     const stages = executionStages({ status: 'running', endedAt: null }, [create, one]);
     expect(states(stages)).to.deep.equal(['started:done', 'commands:running', 'ended:not_reached']);
-    expect(stages![1].note).to.equal('1 command so far');
+    expect(stages![1].note).to.equal(`At #${one.seq} get source`);
   });
 });

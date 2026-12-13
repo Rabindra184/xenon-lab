@@ -1,6 +1,7 @@
 // The test's own log: every line it wrote with `xenon: debug`, read from the session's timeline,
 // with a search and a level filter, each line's time, level and the test it was written in.
 
+import { sessionClock } from '../sessionClock';
 import { useMemo, useState } from 'react';
 import { Btn, IconCopy, Input, IconSearch } from '../primitives';
 import { copyWithToast } from '../toast';
@@ -19,10 +20,7 @@ const LEVEL_COLOR: Partial<Record<TestLogLevel, string>> = {
   error: 'var(--state-error-text)',
 };
 
-const offset = (at: string, start: number) => {
-  const s = (Date.parse(at) - start) / 1000;
-  return `+${s < 100 ? s.toFixed(1) : Math.round(s)} s`;
-};
+const offset = (at: string, start: number) => sessionClock(at, start);
 
 /** A line as text, to paste into a ticket. */
 const asText = (l: TestLogLine, start: number) =>
@@ -66,7 +64,8 @@ export function TestLogViewer({
     }),
     [lines],
   );
-  const anyTest = lines.some((l) => l.testCase);
+  // The test's name on every line only says something when lines come from several tests.
+  const anyTest = new Set(lines.map((l) => l.testCase).filter(Boolean)).size > 1;
 
   const segment = (key: Filter, label: string) => (
     <button
@@ -108,14 +107,16 @@ export function TestLogViewer({
             {segment('error', `Errors ${counts.error.toLocaleString()}`)}
           </div>
         )}
-        <span className="ml-auto text-xs leading-4 text-text-muted tabnum">
-          {shown.length === lines.length
-            ? `${lines.length.toLocaleString()} ${lines.length === 1 ? 'line' : 'lines'}`
-            : `${shown.length.toLocaleString()} of ${lines.length.toLocaleString()} lines`}
-        </span>
+        {/* The level filter's All counts the lines; a count here only when a search narrows. */}
+        {q.trim() && (
+          <span className="text-xs leading-4 text-text-muted tabnum">
+            {`${shown.length.toLocaleString()} of ${lines.length.toLocaleString()}`}
+          </span>
+        )}
         <Btn
           variant="outline"
           size="sm"
+          className="ml-auto"
           icon={<IconCopy size={14} />}
           disabled={shown.length === 0}
           title="Copy the lines shown, as filtered"
@@ -142,12 +143,11 @@ export function TestLogViewer({
           shown.map((l) => {
             const color = l.level ? LEVEL_COLOR[l.level] : undefined;
             return (
+              // The level word carries the colour; the message stays ink, so a run of warnings
+              // never turns the log orange or red.
               <div
                 key={l.entry.id}
-                className={`group flex items-baseline gap-3 py-0.5 pr-3 text-xs leading-[18px] ${
-                  l.level === 'error' ? 'ds-edge' : ''
-                }`}
-                data-tone={l.level === 'error' ? 'error' : undefined}
+                className="group flex items-baseline gap-3 py-0.5 pr-3 text-xs leading-[18px]"
               >
                 <span className="mono tabnum w-16 flex-none text-right text-text-muted">
                   {offset(l.entry.at, start)}
@@ -166,10 +166,7 @@ export function TestLogViewer({
                     {l.testCase ?? ''}
                   </span>
                 )}
-                <span
-                  className="mono min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere]"
-                  style={{ color: color ?? 'var(--text-primary)' }}
-                >
+                <span className="mono min-w-0 flex-1 whitespace-pre-wrap text-ink [overflow-wrap:anywhere]">
                   {l.entry.message}
                 </span>
                 {/* Debug and info lines live here only; the rest also have a timeline row (on a phone the

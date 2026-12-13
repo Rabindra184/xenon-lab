@@ -402,6 +402,19 @@ textarea::placeholder {
   pointer-events: none;
   z-index: 1;
 }
+/* The session panel opened as a page: it covers the content area, never the sidebar
+   (shell.tsx: 216px, or 56px as icons, from 1024px wide; a drawer below that). */
+.ds-panel-full {
+  left: 0;
+}
+@media (min-width: 1024px) {
+  [data-sidebar='expanded'] .ds-panel-full {
+    left: 216px;
+  }
+  [data-sidebar='collapsed'] .ds-panel-full {
+    left: 56px;
+  }
+}
 /* A row whose detail opens in the row under it (a failed command's error) draws no line between
    them; a band row (a test's step) sits on the canvas colour, a heading within the list. */
 .ds-table tr.ds-continued > td {

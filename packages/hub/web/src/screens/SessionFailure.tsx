@@ -3,10 +3,19 @@
 
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import { Btn, FieldError, IconAlert, IconCopy, IconDownload, Skeleton } from '../primitives';
+import {
+  FieldError,
+  IconAlert,
+  IconCheck,
+  IconCopy,
+  IconMore,
+  Menu,
+  Skeleton,
+} from '../primitives';
 import { downloadBugReport, fetchSessionFailure, fetchSessionTestCases } from '../api';
 import type { SessionFailure as Failure, SessionTestCase, TimelineEntry } from '../types';
 import { CARD, sectionHead } from './SessionEvidence';
+import { showsReason } from '../failureModel';
 
 interface Runbook {
   label: string;
@@ -124,28 +133,6 @@ export const commandLine = (e: TimelineEntry) =>
 /** At most this many failed tests are named; the rest are counted. */
 const FAILED_TESTS_SHOWN = 3;
 
-/** Everything above as plain text, to paste into a ticket or a chat. */
-function failureText(
-  sessionId: string,
-  data: Failure,
-  label: string | null,
-  firstFailed: TimelineEntry | undefined,
-  failedTests: SessionTestCase[],
-): string {
-  return [
-    `Session ${sessionId} failed${label ? `: ${label}` : ''}`,
-    data.reason && `Reason: ${data.reason}`,
-    ...failedTests.map(
-      (t) => `Failed test: ${t.testCase}${t.message ? `: ${t.message}` : ' (no reason given)'}`,
-    ),
-    firstFailed && `First failed command: ${commandLine(firstFailed)}`,
-    firstFailed && `Command id: ${firstFailed.id}`,
-    data.analysis && `Likely cause (AI, check against the evidence): ${data.analysis}`,
-  ]
-    .filter(Boolean)
-    .join('\n');
-}
-
 export function SessionFailure({
   sessionId,
   failed,
@@ -232,10 +219,13 @@ export function SessionFailure({
 
   if (!failed) return null;
   const runbook = data?.category ? (RUNBOOKS[data.category] ?? RUNBOOKS.UNKNOWN!) : null;
+  const known = !!runbook && runbook !== RUNBOOKS.UNKNOWN;
+  const steps = runbook && known ? runbook.steps : [];
+  // The failed command is what people paste into a ticket or a search: the copy sits on it.
   const copy = () => {
-    if (!data) return;
+    if (!firstFailed) return;
     void navigator.clipboard
-      ?.writeText(failureText(sessionId, data, runbook?.label ?? null, firstFailed, failedTests))
+      ?.writeText(commandLine(firstFailed))
       .then(() => {
         setCopied(true);
         setTimeout(() => setCopied(false), 2_000);
@@ -245,40 +235,45 @@ export function SessionFailure({
   const label = (text: string) => <p className="m-0 text-xs leading-4 text-text-muted">{text}</p>;
   return (
     <section aria-label="Why it failed">
-      {sectionHead('Why it failed')}
+      {sectionHead('Why it failed', undefined, undefined, 'section')}
       {failure && <FieldError>{failure}</FieldError>}
       {!data && !failure && <Skeleton height={20} />}
       {data && (
         <div
-          className={`grid gap-6 p-4 sm:p-5 ${shot ? 'md:grid-cols-[minmax(0,1fr)_168px]' : ''} ${CARD}`}
+          className={`grid gap-6 p-4 sm:p-5 ${shot ? 'md:grid-cols-[minmax(0,1fr)_220px]' : ''} ${CARD}`}
         >
           <div className="flex min-w-0 flex-col gap-5">
-            <div className="flex flex-wrap items-start justify-between gap-3">
+            {/* An unrecognised category says nothing a reader can act on: the failed test and
+                command lead, and the category follows as the last, quiet line. */}
+            <div
+              className={
+                !known && (failedTests.length > 0 || firstFailed) ? 'order-last' : undefined
+              }
+            >
               <div className="min-w-0">
                 {label('Category')}
                 <p className="m-0 mt-0.5 flex flex-wrap items-baseline gap-x-2.5">
                   <span className="text-sm leading-5 font-semibold text-ink">
                     {runbook ? runbook.label : 'Filing…'}
                   </span>
+                  {/* As the Hub stores it: the code the API, webhooks and filters use. */}
                   {data.category && (
                     <code className="mono text-[13px] text-text-muted">{data.category}</code>
                   )}
                 </p>
-                {data.reason && (
+                {runbook && (
+                  <p className="m-0 mt-1 text-[13px] leading-5 text-text-muted">{runbook.means}</p>
+                )}
+                {showsReason(data.reason, {
+                  knownCategory: known,
+                  failedTests: failedTests.length,
+                  failedCommand: !!firstFailed,
+                }) && (
                   <p className="m-0 mt-1 text-[13px] leading-5 text-text-secondary [overflow-wrap:anywhere]">
                     {data.reason}
                   </p>
                 )}
               </div>
-              <Btn
-                variant="secondary"
-                size="sm"
-                icon={<IconCopy size={14} />}
-                onClick={copy}
-                title="Copy the category, reason, failed tests, first failed command and likely cause as text"
-              >
-                {copied ? 'Copied' : 'Copy'}
-              </Btn>
             </div>
 
             {failedTests.length > 0 && (
@@ -315,18 +310,33 @@ export function SessionFailure({
             {firstFailed && (
               <div>
                 {label('First failed command')}
-                <p className="mono m-0 mt-1.5 rounded-control bg-inset px-3 py-2.5 text-[13px] leading-5 whitespace-pre-wrap text-ink [overflow-wrap:anywhere]">
-                  <span className="text-text-muted">#{firstFailed.seq}</span>{' '}
-                  <span className="font-medium">{firstFailed.name}</span>
-                  {firstFailed.detail && (
-                    <span className="text-text-secondary"> {firstFailed.detail}</span>
-                  )}{' '}
-                  <span className="text-text-muted">→</span>{' '}
-                  <span className="text-state-error-text">
-                    {[firstFailed.status ?? '—', firstFailed.error].filter(Boolean).join(' ')}
-                    {firstFailed.message ? `: ${firstFailed.message}` : ''}
+                <div className="relative mt-1.5 rounded-control bg-inset py-2.5 pl-3 pr-10">
+                  {/* The error in ink: the result edge and the dots already say it failed. */}
+                  <p className="mono m-0 text-[13px] leading-5 whitespace-pre-wrap text-ink [overflow-wrap:anywhere]">
+                    <span className="text-text-muted">#{firstFailed.seq}</span>{' '}
+                    <span className="font-medium">{firstFailed.name}</span>
+                    {firstFailed.detail && (
+                      <span className="text-text-secondary"> {firstFailed.detail}</span>
+                    )}{' '}
+                    <span className="text-text-muted">→</span>{' '}
+                    <span>
+                      {[firstFailed.status ?? '—', firstFailed.error].filter(Boolean).join(' ')}
+                      {firstFailed.message ? `: ${firstFailed.message}` : ''}
+                    </span>
+                  </p>
+                  <button
+                    type="button"
+                    onClick={copy}
+                    aria-label={copied ? 'Copied' : 'Copy command'}
+                    title={copied ? 'Copied' : 'Copy command'}
+                    className="absolute right-1.5 top-1.5 inline-flex h-7 w-7 items-center justify-center rounded-control text-text-muted transition-colors duration-150 ease-out hover:bg-raised hover:text-ink"
+                  >
+                    {copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
+                  </button>
+                  <span role="status" className="sr-only">
+                    {copied ? 'Copied' : ''}
                   </span>
-                </p>
+                </div>
                 {commandEvidence}
               </div>
             )}
@@ -347,7 +357,7 @@ export function SessionFailure({
               </p>
             )}
 
-            {(runbook || data.diagnosis === 'on') && (
+            {(steps.length > 0 || data.diagnosis === 'on') && (
               <div className="flex flex-col gap-4 border-t border-line pt-5">
                 {data.diagnosis === 'on' && (
                   <div>
@@ -361,14 +371,11 @@ export function SessionFailure({
                     </p>
                   </div>
                 )}
-                {runbook && (
+                {steps.length > 0 && (
                   <div>
                     <h4 className="m-0 text-sm leading-5 font-semibold text-ink">Next steps</h4>
-                    <p className="m-0 mt-1 text-sm leading-5 text-text-secondary">
-                      {runbook.means}
-                    </p>
-                    <ol className="m-0 mt-1.5 flex list-none flex-col gap-1 p-0 text-sm leading-5 text-text-secondary">
-                      {runbook.steps.map((step, i) => (
+                    <ol className="m-0 mt-1 flex list-none flex-col gap-1 p-0 text-sm leading-5 text-text-secondary">
+                      {steps.map((step, i) => (
                         <li key={step} className="flex gap-2">
                           <span className="tabnum text-text-muted">{i + 1}</span>
                           <span>{step}</span>
@@ -379,12 +386,6 @@ export function SessionFailure({
                 )}
               </div>
             )}
-            {data.diagnosis === 'off' && (
-              <p className="m-0 text-xs leading-4 text-text-muted">
-                No likely cause: AI analysis is off. An organisation admin can turn it on in AI
-                settings, which sends the failure&apos;s reason and command names, secrets removed.
-              </p>
-            )}
           </div>
           {shot && <div>{shot}</div>}
         </div>
@@ -393,7 +394,18 @@ export function SessionFailure({
   );
 }
 
-export function BugReportButtons({ sessionId }: { sessionId: string }) {
+/**
+ * The bug report (docs/adr/0036) as one menu in the session's header: the whole session, or the
+ * last 60 seconds. A failure to build it is said beside the menu.
+ */
+export function BugReportMenu({
+  sessionId,
+  compact = false,
+}: {
+  sessionId: string;
+  /** An icon-only "More actions" trigger, for a phone's header. */
+  compact?: boolean;
+}) {
   const [busy, setBusy] = useState<'full' | 'slice' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const run = (mode: 'full' | 'slice') => {
@@ -404,41 +416,29 @@ export function BugReportButtons({ sessionId }: { sessionId: string }) {
       .finally(() => setBusy(null));
   };
   return (
-    <section
-      aria-label="Bug report"
-      className={`flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-5 ${CARD}`}
-    >
-      <div className="min-w-0">
-        <h3 className="m-0 text-sm leading-5 font-semibold text-ink">Bug report</h3>
-        <p className="m-0 text-[13px] leading-5 text-text-muted">
-          One ZIP to attach to a ticket: commands, logs, screenshots, recording and network.
-        </p>
-      </div>
-      <div className="flex flex-wrap gap-2">
-        <Btn
-          variant="outline"
-          size="sm"
-          icon={<IconDownload size={14} />}
-          disabled={busy !== null}
-          onClick={() => run('full')}
-        >
-          {busy === 'full' ? 'Building…' : 'Whole session'}
-        </Btn>
-        <Btn
-          variant="outline"
-          size="sm"
-          icon={<IconDownload size={14} />}
-          disabled={busy !== null}
-          onClick={() => run('slice')}
-        >
-          {busy === 'slice' ? 'Building…' : 'Last 60 s'}
-        </Btn>
-      </div>
+    <span className="inline-flex items-center gap-2">
       {error && (
-        <div className="w-full">
-          <FieldError>{error}</FieldError>
-        </div>
+        <span role="alert" className="text-xs leading-4 text-state-error-text">
+          {error}
+        </span>
       )}
-    </section>
+      <Menu
+        label={compact ? 'More actions' : 'Download report'}
+        icon={compact ? <IconMore size={16} /> : undefined}
+        text={compact ? undefined : busy ? 'Building report…' : 'Download report'}
+        items={[
+          {
+            label: compact ? 'Report: whole session' : 'Whole session',
+            disabled: busy !== null,
+            onSelect: () => run('full'),
+          },
+          {
+            label: compact ? 'Report: last 60 s' : 'Last 60 s',
+            disabled: busy !== null,
+            onSelect: () => run('slice'),
+          },
+        ]}
+      />
+    </span>
   );
 }

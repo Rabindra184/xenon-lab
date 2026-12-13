@@ -302,6 +302,7 @@ export function App() {
   return (
     <div
       data-density={tweaks.density}
+      data-sidebar={tweaks.sidebarCollapsed ? 'collapsed' : 'expanded'}
       className="h-screen w-full flex bg-canvas text-ink font-sans"
     >
       <Sidebar

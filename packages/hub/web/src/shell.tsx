@@ -40,7 +40,7 @@ import {
   Archive,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import { STATE_COLOR, Status, StatusDot, Btn, Kbd, useFocusTrap } from './primitives';
+import { STATE_COLOR, StatusDot, Btn, Kbd, useFocusTrap } from './primitives';
 import { getApiKey, refreshAll, setApiKey, useLabHealth } from './api';
 import type { LabAlert } from './api';
 import { relTime } from './format';
@@ -399,7 +399,7 @@ export const Topbar = ({
   onOpenNav,
   onOpenLab,
 }: TopbarProps) => {
-  const { state } = useRealtime();
+  // The Hub's connection is said once, in the sidebar's footer (SidebarFooter), not here too.
   const showCounts = active !== undefined && queue !== undefined;
   return (
     <header className="h-14 flex-none border-b border-line flex items-center gap-2 md:gap-3 px-2 md:px-6 bg-raised sticky top-0 z-10">
@@ -471,20 +471,15 @@ export const Topbar = ({
       </div>
 
       <div className="flex items-center gap-1 md:gap-3 ml-auto md:ml-0 flex-none">
-        <div className="hidden lg:flex items-center gap-4 mr-2 text-sm">
-          {showCounts && (
-            <span className="hidden xl:flex items-center gap-4">
+        {showCounts && (
+          <>
+            <div className="hidden xl:flex items-center gap-4 mr-2 text-sm">
               <Count label="Active" value={active} />
               <Count label="Queue" value={queue} />
-            </span>
-          )}
-          {state !== 'forbidden' && (
-            <Status tone={state === 'connected' ? 'ok' : 'error'} size="sm">
-              {state === 'connected' ? 'Live' : 'Offline'}
-            </Status>
-          )}
-        </div>
-        <div className="hidden lg:block w-px h-5 bg-line" />
+            </div>
+            <div className="hidden xl:block w-px h-5 bg-line" />
+          </>
+        )}
         <div className="flex items-center gap-1">
           <Btn
             variant="ghost"

@@ -156,12 +156,27 @@ inside the dashboard.
   dot and word stay in the row. Ended and no-verdict rows have none. Chosen 2026-12-12 over a
   brand hue: colour still means state only.
 - **Session panel.** Its tabs are pages of one session (drawn from a Magic Patterns study,
-  2026-12-12): a raised header and tab strip over a canvas-coloured body, content in a column at
-  most 1000px wide, sections 32px apart, each a 20px heading with one muted line under it and its
-  controls on the right, its content in a raised 12px card. In the command timeline every command
-  carries its result edge (green answered, red failed); a test's step is a band on the canvas
-  colour, and a failed command's error opens in the row under it. The first failed command's
-  screenshot sits beside it on the Overview. Nothing in the panel is invented: a likely cause
+  2026-12-12, revised 2026-12-13): a raised header and tab strip over a canvas-coloured body,
+  content in one column at most 1000px wide on every tab, set under the tab strip (not centred),
+  so switching tabs never moves it. A tab has one 20px heading, its title; every heading inside
+  it, and each section of the Overview, is 14px semibold. Red is kept for two places, the
+  header's edge and the one failing row (the failed command, a failed request); everywhere else a
+  failure is a red dot and a word, and the error's own text is ink. In the command timeline only
+  the failed command carries an edge; a passing row's green dot says it passed. Details is a plain
+  list under a hairline, not a card; the bug report is one "Download report" menu in the header
+  (whole session, last 60 s); the failed command's box has its own copy icon. Actions used less
+  often sit in a "⋯" menu (burning marks into a copy, the proof bundle). A log file's row opens
+  and closes it, with a chevron; a chart's limit is named once, on its dashed line. The first
+  failed command's screenshot sits beside it on the Overview; on Screenshots it is shown large
+  with its context, and the others below it at one size, under "Earlier". One clock on every
+  tab (`web/src/sessionClock.ts`): a moment is `m:ss` since the session began, the wall clock
+  only on hover, so one event never shows as different times. The result is said by the header
+  and the Timeline tab's badge, not again in the status line or a subtitle. On a phone the title
+  takes its own line and the actions sit in "More actions". The Network tab says "(off)" when an
+  ended session kept no capture; a crash's report opens from its crash, not listed twice. At full width the panel is the session's page beside
+  the sidebar, never over it, and its header sits in the same 1000px column as its content. A
+  fact is said once: the status line counts the commands, the stages say where the run stopped,
+  and Details leaves out what the session does not have. Nothing in the panel is invented: a likely cause
   only from the organisation's AI provider, no comparison with other runs until the Hub serves
   one.
 - **Tables.** Semantic `<table>`, full width of their section, row label column wide enough not to
@@ -212,7 +227,7 @@ screen works from 375px wide with no sideways page scroll.
 | -------------- | ------------------------------------------ | ------------------------------------------------------------------------ |
 | below 768px    | drawer from the menu button                | page name only; search, refresh, Tweaks and account as icons; API hidden |
 | 768 to 1023px  | drawer from the menu button                | breadcrumb and search field; Tweaks and API as icons                     |
-| 1024 to 1279px | sidebar (full or icons, the user's choice) | adds the Live / Offline state                                            |
+| 1024 to 1279px | sidebar (full or icons, the user's choice) | as above; the Hub's connection is said once, in the sidebar's footer     |
 | 1280px and up  | sidebar                                    | adds Active and Queue (from the lab's health) and button labels          |
 | 1536px and up  | sidebar                                    | adds the account's name beside its initials                              |
 

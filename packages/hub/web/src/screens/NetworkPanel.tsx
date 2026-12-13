@@ -357,8 +357,9 @@ export function NetworkPanel({ sessionId, running }: { sessionId: string; runnin
               : null,
     };
   };
-  // The detail beside the table takes the type column's room; the type is in its headers.
-  const typeCol = selected ? '[@container(min-width:900px)]:hidden' : '';
+  // An open request's detail takes the type column's room, so the URLs keep theirs; the type is
+  // in its headers.
+  const typeCol = selected ? '!hidden' : '';
   const segment = (failedOnly: boolean, label: string) => (
     <button
       type="button"
@@ -470,7 +471,7 @@ export function NetworkPanel({ sessionId, running }: { sessionId: string; runnin
           // The panel's own width, not the window's, decides whether the detail fits beside the
           // table: the panel is narrower than the window until it is widened.
           <div className="[container-type:inline-size]">
-            <div className="flex items-start gap-4">
+            <div className="flex items-stretch gap-4">
               <div className={`${CARD} min-w-0 flex-1 overflow-hidden`}>
                 {current.length === 0 ? (
                   <p className="m-0 px-4 py-6 text-[13px] leading-5 text-text-muted">
@@ -546,7 +547,8 @@ export function NetworkPanel({ sessionId, running }: { sessionId: string; runnin
                                     style={{
                                       fontSize: 13,
                                       lineHeight: '20px',
-                                      ...(edge ? { color: `var(--state-${edge}-text)` } : {}),
+                                      // Ink beside the dot: the row's edge already marks it.
+                                      ...(edge ? { color: 'var(--text-primary)' } : {}),
                                     }}
                                   >
                                     {statusWord(r)}
@@ -624,11 +626,14 @@ export function NetworkPanel({ sessionId, running }: { sessionId: string; runnin
                 )}
               </div>
               {selected && (
+                // As tall as the table beside it, scrolling on its own.
                 <aside
                   aria-label="Request details"
-                  className={`${CARD} hidden w-[320px] flex-none self-start sticky top-0 max-h-[calc(100vh-12rem)] overflow-y-auto [@container(min-width:900px)]:block`}
+                  className={`${CARD} relative hidden min-h-[320px] w-[320px] flex-none [@container(min-width:900px)]:block`}
                 >
-                  <ExchangeDetail {...detailOf(selected)} onClose={() => setOpen(null)} />
+                  <div className="absolute inset-0 overflow-y-auto">
+                    <ExchangeDetail {...detailOf(selected)} onClose={() => setOpen(null)} />
+                  </div>
                 </aside>
               )}
             </div>

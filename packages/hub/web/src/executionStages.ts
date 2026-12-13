@@ -22,8 +22,6 @@ const ENDED = 'session ended';
 
 const failedCommand = (e: TimelineEntry) => e.kind === 'command' && (e.status ?? 0) >= 400;
 
-const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
-
 /**
  * The stages of a `/wd/hub` session, or null when the timeline has no session create (a lease
  * only session, such as take control, or one the legacy path ran): there is nothing to stage.
@@ -57,7 +55,8 @@ export function executionStages(
           key: 'commands',
           label: 'Test commands',
           state: 'failed',
-          note: `${plural(commands.length, 'command', 'commands')}, ${failures.length} failed`,
+          // Where it stopped, not a count: the Overview's status line counts the commands.
+          note: `Stopped at #${failures[0].seq} ${failures[0].name}`,
           entryId: failures[0].id,
         }
       : {
@@ -70,8 +69,8 @@ export function executionStages(
                 ? 'None yet'
                 : 'None ran'
               : running
-                ? `${plural(commands.length, 'command', 'commands')} so far`
-                : plural(commands.length, 'command', 'commands'),
+                ? `At #${commands[commands.length - 1].seq} ${commands[commands.length - 1].name}`
+                : 'None failed',
           entryId: commands[0]?.id ?? null,
         };
 
