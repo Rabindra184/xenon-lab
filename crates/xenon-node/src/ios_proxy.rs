@@ -11,9 +11,14 @@ use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration as StdDuration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinHandle;
 
 const DEFAULT_PORTS: RangeInclusive<u16> = 19100..=19199;
 const DEFAULT_PAC_PORT: u16 = 19099;
@@ -264,10 +269,264 @@ impl Registry {
     }
 }
 
+// ── PAC file ────────────────────────────────────────────────────────────────────────────────────
+
+/// Hosts a phone must reach itself: capturing them would break push, iCloud and updates (and
+/// pinned Apple clients refuse our certificate anyway).
+pub const APPLE_HOSTS: &[&str] = &[
+    "*.apple.com",
+    "*.icloud.com",
+    "*.mzstatic.com",
+    "*.push.apple.com",
+    "*.apple-cloudkit.com",
+    "*.icloud-content.com",
+    "*.cdn-apple.com",
+];
+
+/// What a phone does with a host: straight out, or through its capture port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Route {
+    Direct,
+    Proxy,
+}
+
+enum Matcher {
+    Host(String),
+    /// A name with no dot, like `staging`.
+    Plain,
+    /// `shExpMatch`: `*` only.
+    Glob(&'static str),
+    /// An IPv4 literal in the network. Never a lookup: a name is not matched by address.
+    Net(Ipv4Addr, u8),
+}
+
+/// The one rule table, first match wins; a host no rule names goes through the proxy. `route_for`
+/// reads it and `pac_for` writes it as JavaScript, so the tests of one are the other's.
+fn rules(mac_host: &str, private_through_proxy: bool) -> Vec<(Matcher, Route)> {
+    let private = if private_through_proxy {
+        Route::Proxy
+    } else {
+        Route::Direct
+    };
+    let mut rules = vec![
+        // The Mac mini itself: its dashboard, the PAC server, and never a loop through the proxy.
+        (Matcher::Host(mac_host.to_ascii_lowercase()), Route::Direct),
+        (Matcher::Host("localhost".into()), Route::Direct),
+        (Matcher::Host("::1".into()), Route::Direct),
+        (Matcher::Net(Ipv4Addr::new(127, 0, 0, 0), 8), Route::Direct),
+    ];
+    rules.extend(
+        APPLE_HOSTS
+            .iter()
+            .map(|glob| (Matcher::Glob(glob), Route::Direct)),
+    );
+    rules.extend([
+        (Matcher::Plain, private),
+        (Matcher::Glob("*.local"), private),
+        (Matcher::Net(Ipv4Addr::new(10, 0, 0, 0), 8), private),
+        (Matcher::Net(Ipv4Addr::new(172, 16, 0, 0), 12), private),
+        (Matcher::Net(Ipv4Addr::new(192, 168, 0, 0), 16), private),
+        (Matcher::Net(Ipv4Addr::new(100, 64, 0, 0), 10), private),
+    ]);
+    rules
+}
+
+fn glob_matches(pattern: &str, text: &str) -> bool {
+    match pattern.split_once('*') {
+        None => pattern == text,
+        Some((head, tail)) => {
+            text.starts_with(head)
+                && (0..=text.len() - head.len()).any(|i| {
+                    text.is_char_boundary(head.len() + i)
+                        && glob_matches(tail, &text[head.len() + i..])
+                })
+        }
+    }
+}
+
+impl Matcher {
+    fn matches(&self, host: &str) -> bool {
+        match self {
+            Matcher::Host(name) => host == name,
+            Matcher::Plain => !host.contains('.') && !host.contains(':'),
+            Matcher::Glob(pattern) => glob_matches(pattern, host),
+            Matcher::Net(base, bits) => host.parse::<Ipv4Addr>().is_ok_and(|ip| {
+                let mask = u32::MAX.checked_shl(32 - u32::from(*bits)).unwrap_or(0);
+                u32::from(ip) & mask == u32::from(*base)
+            }),
+        }
+    }
+
+    fn javascript(&self) -> String {
+        match self {
+            Matcher::Host(name) => format!("host === {}", js_string(name)),
+            Matcher::Plain => "isPlainHostName(host)".to_string(),
+            Matcher::Glob(pattern) => format!("shExpMatch(host, {})", js_string(pattern)),
+            Matcher::Net(base, bits) => {
+                let mask = Ipv4Addr::from(u32::MAX.checked_shl(32 - u32::from(*bits)).unwrap_or(0));
+                // `isInNet` resolves a name; only an address literal may reach it.
+                format!("(isAddress && isInNet(host, \"{base}\", \"{mask}\"))")
+            }
+        }
+    }
+}
+
+fn js_string(text: &str) -> String {
+    serde_json::to_string(text).expect("a string is JSON")
+}
+
+/// How a phone treats `host` (as the PAC file says it, lower-cased by the file itself).
+pub fn route_for(host: &str, mac_host: &str, private_through_proxy: bool) -> Route {
+    let host = host
+        .trim_matches(|c| c == '[' || c == ']')
+        .to_ascii_lowercase();
+    rules(mac_host, private_through_proxy)
+        .into_iter()
+        .find(|(matcher, _)| matcher.matches(&host))
+        .map_or(Route::Proxy, |(_, route)| route)
+}
+
+/// The PAC file for a phone whose capture port is `port` on `proxy_host` (this machine's name as
+/// the phone knows it). Every proxy answer ends `; DIRECT`, so a phone stays online when the Node
+/// is down. No `dnsResolve`: it blocks iOS's networking on a slow resolver.
+pub fn pac_for(proxy_host: &str, port: u16, private_through_proxy: bool) -> String {
+    let host = if proxy_host.contains(':') && !proxy_host.starts_with('[') {
+        format!("[{proxy_host}]")
+    } else {
+        proxy_host.to_string()
+    };
+    let proxy = js_string(&format!("PROXY {host}:{port}; DIRECT"));
+    let mut out = String::from("function FindProxyForURL(url, host) {\n");
+    out.push_str("  host = host.toLowerCase();\n");
+    out.push_str("  var isAddress = /^[0-9]{1,3}(\\.[0-9]{1,3}){3}$/.test(host);\n");
+    for (matcher, route) in rules(proxy_host, private_through_proxy) {
+        let answer = match route {
+            Route::Direct => "\"DIRECT\"".to_string(),
+            Route::Proxy => proxy.clone(),
+        };
+        out.push_str(&format!(
+            "  if ({}) return {answer};\n",
+            matcher.javascript()
+        ));
+    }
+    out.push_str(&format!("  return {proxy};\n}}\n"));
+    out
+}
+
+/// This machine's interface addresses (`if-addrs`, a `getifaddrs` wrapper). A captured phone may
+/// not reach any of them through its proxy; read per connection since DHCP and Wi-Fi change them.
+pub fn own_addresses() -> Vec<IpAddr> {
+    if_addrs::get_if_addrs()
+        .map(|ifaces| ifaces.into_iter().map(|i| i.ip()).collect())
+        .unwrap_or_default()
+}
+
+// ── PAC server ──────────────────────────────────────────────────────────────────────────────────
+
+const PAC_READ_LIMIT: usize = 8 * 1024;
+const PAC_READ_TIMEOUT: StdDuration = StdDuration::from_secs(5);
+
+/// Serve `/ios/<udid>.pac` on `bind:pac_port` for the phones in `allow`.
+pub fn serve_pac(
+    config: Arc<IosProxyConfig>,
+    registry: Arc<Mutex<Registry>>,
+    proxy_host: String,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let addr = SocketAddr::new(config.bind, config.pac_port);
+        match TcpListener::bind(addr).await {
+            Ok(listener) => serve_pac_on(listener, config, registry, proxy_host).await,
+            Err(e) => tracing::error!("iOS capture: PAC server cannot listen on {addr}: {e}"),
+        }
+    })
+}
+
+pub async fn serve_pac_on(
+    listener: TcpListener,
+    config: Arc<IosProxyConfig>,
+    registry: Arc<Mutex<Registry>>,
+    proxy_host: String,
+) {
+    while let Ok((stream, peer)) = listener.accept().await {
+        let ip = peer.ip().to_canonical();
+        // Closed without a word: a stranger learns nothing, not even that this is a PAC server.
+        if !config.allow.iter().any(|net| net.contains(&ip)) {
+            continue;
+        }
+        let (config, registry, proxy_host) = (config.clone(), registry.clone(), proxy_host.clone());
+        tokio::spawn(async move {
+            let _ = tokio::time::timeout(
+                PAC_READ_TIMEOUT,
+                answer_pac(stream, ip, &config, &registry, &proxy_host),
+            )
+            .await;
+        });
+    }
+}
+
+async fn answer_pac(
+    mut stream: TcpStream,
+    from: IpAddr,
+    config: &IosProxyConfig,
+    registry: &Mutex<Registry>,
+    proxy_host: &str,
+) -> std::io::Result<()> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 1024];
+    while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+        let n = stream.read(&mut chunk).await?;
+        if n == 0 || buf.len() + n > PAC_READ_LIMIT {
+            return Ok(());
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    let head = String::from_utf8_lossy(&buf);
+    let mut line = head.lines().next().unwrap_or("").split(' ');
+    let (method, target) = (line.next().unwrap_or(""), line.next().unwrap_or(""));
+    let path = target.split('?').next().unwrap_or("");
+    let (status, body) = if method != "GET" && method != "HEAD" {
+        ("405 Method Not Allowed", String::new())
+    } else {
+        let udid = path
+            .strip_prefix("/ios/")
+            .and_then(|rest| rest.strip_suffix(".pac"));
+        match udid.and_then(|udid| pac_reply(udid, from, config, registry, proxy_host)) {
+            Some(pac) => ("200 OK", pac),
+            None => ("404 Not Found", String::new()),
+        }
+    };
+    let reply = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/x-ns-proxy-autoconfig\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{}",
+        body.len(),
+        if method == "HEAD" { "" } else { &body }
+    );
+    stream.write_all(reply.as_bytes()).await?;
+    stream.shutdown().await
+}
+
+/// The PAC for a known phone, with the fetch recorded: that is the proof its Wi-Fi proxy is set.
+fn pac_reply(
+    udid: &str,
+    from: IpAddr,
+    config: &IosProxyConfig,
+    registry: &Mutex<Registry>,
+    proxy_host: &str,
+) -> Option<String> {
+    let mut registry = registry.lock().ok()?;
+    let port = registry.phone(udid)?.port;
+    registry.pac_served(udid, from, Utc::now());
+    if let Err(e) = registry.save() {
+        tracing::warn!("iOS capture: cannot save the phone record: {e:#}");
+    }
+    Some(pac_for(proxy_host, port, config.allow_private))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashMap;
+    use std::net::SocketAddr;
+    use std::sync::{Arc, Mutex};
 
     fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
         let map: HashMap<String, String> = pairs
@@ -431,5 +690,147 @@ mod tests {
         registry.save().unwrap();
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    // ── PAC rules and server ───────────────────────────────────────────────────────────────────
+
+    const MAC: &str = "mac.local";
+
+    #[test]
+    fn pac_sends_apple_direct() {
+        for host in [
+            "gateway.icloud.com",
+            "www.apple.com",
+            "a1.mzstatic.com",
+            "17.push.apple.com",
+            "p01-ckdatabase.apple-cloudkit.com",
+            "x.icloud-content.com",
+            "a.cdn-apple.com",
+        ] {
+            assert_eq!(route_for(host, MAC, true), Route::Direct, "{host}");
+        }
+        assert_eq!(route_for("example.com", MAC, true), Route::Proxy);
+    }
+
+    #[test]
+    fn pac_sends_private_through_proxy_when_allowed() {
+        for host in [
+            "10.0.0.5",
+            "staging",
+            "build.local",
+            "172.16.3.1",
+            "192.168.0.9",
+            "100.64.1.1",
+        ] {
+            assert_eq!(route_for(host, MAC, true), Route::Proxy, "{host}");
+            assert_eq!(route_for(host, MAC, false), Route::Direct, "{host}");
+        }
+        assert_eq!(route_for("172.32.0.1", MAC, false), Route::Proxy);
+    }
+
+    #[test]
+    fn pac_keeps_the_mac_mini_direct() {
+        for host in ["mac.local", "MAC.local", "localhost", "127.0.0.1"] {
+            assert_eq!(route_for(host, MAC, true), Route::Direct, "{host}");
+        }
+        assert_eq!(route_for("192.168.1.2", "192.168.1.2", true), Route::Direct);
+    }
+
+    #[test]
+    fn pac_text_is_valid_javascript_shape() {
+        let pac = pac_for(MAC, 19100, true);
+        assert!(pac.contains("function FindProxyForURL(url, host)"));
+        assert!(!pac.contains("dnsResolve"));
+        let returns: Vec<&str> = pac.lines().filter(|l| l.contains("return ")).collect();
+        assert!(returns.len() >= 3);
+        for line in returns {
+            if line.contains("PROXY") {
+                assert!(line.contains("PROXY mac.local:19100; DIRECT\""), "{line}");
+            } else {
+                assert!(line.contains("\"DIRECT\""), "{line}");
+            }
+        }
+        let closed = pac_for(MAC, 19100, false);
+        assert!(
+            closed.matches("return \"DIRECT\"").count() > pac.matches("return \"DIRECT\"").count()
+        );
+    }
+
+    async fn pac_server(allow: &str) -> (SocketAddr, Arc<Mutex<Registry>>, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut registry = Registry::load(&dir.path().join("n.ios-proxy.json")).unwrap();
+        registry.reset("UDID1", "ca");
+        let registry = Arc::new(Mutex::new(registry));
+        let config = Arc::new(IosProxyConfig {
+            bind: "127.0.0.1".parse().unwrap(),
+            allow: vec![allow.parse().unwrap()],
+            ports: 19100..=19199,
+            pac_port: 0,
+            allow_private: true,
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(serve_pac_on(
+            listener,
+            config,
+            registry.clone(),
+            MAC.to_string(),
+        ));
+        (addr, registry, dir)
+    }
+
+    async fn get(addr: SocketAddr, path: &str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        s.write_all(format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes())
+            .await
+            .unwrap();
+        let mut out = String::new();
+        let _ = s.read_to_string(&mut out).await;
+        out
+    }
+
+    #[tokio::test]
+    async fn pac_server_records_the_fetcher() {
+        let (addr, registry, _dir) = pac_server("127.0.0.0/8").await;
+        let reply = get(addr, "/ios/UDID1.pac").await;
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+        assert!(reply.contains("application/x-ns-proxy-autoconfig"));
+        assert!(reply.contains("PROXY mac.local:19100; DIRECT"));
+        let guard = registry.lock().unwrap();
+        let phone = guard.phone("UDID1").unwrap();
+        assert!(phone.pac_seen_at.is_some());
+        assert_eq!(phone.pac_addr, Some("127.0.0.1".parse().unwrap()));
+        assert!(guard.is_set_up("UDID1", "ca"));
+        drop(guard);
+        // Saved: a new load sees the fetch.
+        let path = registry.lock().unwrap().path.clone();
+        assert!(Registry::load(&path).unwrap().is_set_up("UDID1", "ca"));
+    }
+
+    #[tokio::test]
+    async fn pac_server_refuses_outside_allow() {
+        let (addr, registry, _dir) = pac_server("10.0.0.0/8").await;
+        let reply = get(addr, "/ios/UDID1.pac").await;
+        assert!(reply.is_empty(), "{reply}");
+        assert!(registry
+            .lock()
+            .unwrap()
+            .phone("UDID1")
+            .unwrap()
+            .pac_seen_at
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn pac_server_404s_unknown_udid() {
+        let (addr, _registry, _dir) = pac_server("127.0.0.0/8").await;
+        assert!(get(addr, "/ios/NOPE.pac").await.starts_with("HTTP/1.1 404"));
+        assert!(get(addr, "/elsewhere").await.starts_with("HTTP/1.1 404"));
+    }
+
+    #[test]
+    fn own_addresses_include_loopback() {
+        assert!(own_addresses().contains(&"127.0.0.1".parse().unwrap()));
     }
 }

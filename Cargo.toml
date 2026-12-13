@@ -15,6 +15,10 @@ anyhow = "1"
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 futures-util = "0.3"
+# The machine's own interface addresses (ios_proxy::own_addresses).
+if-addrs = "0.16"
+# Networks in the iPhone capture allow list.
+ipnet = "2"
 # iOS cleanup (docs/adr/0013): lockdown and an app's data container through usbmuxd, without an
 # external tool. The ring provider, like everything else here. Location simulation (ADR-0024)
 # reaches the iOS 17+ developer services through CoreDeviceProxy with the crate's own user-space

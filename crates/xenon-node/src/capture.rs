@@ -84,7 +84,9 @@ pub struct CaptureConfig {
     pub include: Vec<String>,
     pub exclude: Vec<String>,
     pub mocks: Vec<Value>,
-    /// Tests only: let upstreams reach private addresses (the test servers are on loopback).
+    /// Let upstreams reach private addresses: the lab's own servers for a captured iPhone
+    /// (ios_proxy), and the test servers on loopback in tests. The machine's own addresses stay
+    /// refused where the caller asks (`Upstream::Direct::refuse_own`).
     pub allow_private: bool,
 }
 
@@ -208,15 +210,25 @@ pub fn url_matches(pattern: &str, url: &str) -> bool {
 
 // ── Address guard (the Hub's webhooks/v1/outbound.ts, ported) ─────────────────────────────────────
 
-/// Why the Node may not connect to `addr`, or None when it may.
-pub fn refused_address(addr: IpAddr, allow_private: bool) -> Option<&'static str> {
-    let ip = match addr {
+/// `::ffff:a.b.c.d` is `a.b.c.d`, so one rule covers both spellings.
+fn unmap(addr: IpAddr) -> IpAddr {
+    match addr {
         IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
             Some(v4) => IpAddr::V4(v4),
             None => IpAddr::V6(v6),
         },
         v4 => v4,
-    };
+    }
+}
+
+/// Why the Node may not connect to `addr`, or None when it may. `own` are this machine's own
+/// addresses, refused even when private ones are allowed: a captured phone must not reach the
+/// Node's loopback services or the Mac mini's LAN address through its own proxy.
+pub fn refused_address(addr: IpAddr, allow_private: bool, own: &[IpAddr]) -> Option<&'static str> {
+    let ip = unmap(addr);
+    if own.iter().any(|o| unmap(*o) == ip) {
+        return Some("refused_address");
+    }
     let always = match ip {
         IpAddr::V4(v4) => {
             let o = v4.octets();
@@ -709,7 +721,11 @@ impl<T: AsyncRead + AsyncWrite + Send + Unpin> Io for T {}
 
 #[derive(Clone)]
 enum Upstream {
-    Direct { allow_private: bool },
+    Direct {
+        allow_private: bool,
+        /// Refuse this machine's own addresses too (iPhone capture); re-read per connection.
+        refuse_own: bool,
+    },
     Tunnel(TunnelDialer),
 }
 
@@ -731,7 +747,10 @@ impl Upstream {
                     kind: "tunnel",
                     reason,
                 }),
-            Upstream::Direct { allow_private } => {
+            Upstream::Direct {
+                allow_private,
+                refuse_own,
+            } => {
                 let looking = Instant::now();
                 let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
                     .await
@@ -741,10 +760,15 @@ impl Upstream {
                     })?
                     .collect();
                 let dns = ms(looking.elapsed());
+                let own = if *refuse_own {
+                    crate::ios_proxy::own_addresses()
+                } else {
+                    Vec::new()
+                };
                 let allowed: Vec<SocketAddr> = addrs
                     .iter()
                     .copied()
-                    .filter(|a| refused_address(a.ip(), *allow_private).is_none())
+                    .filter(|a| refused_address(a.ip(), *allow_private, &own).is_none())
                     .collect();
                 if allowed.is_empty() {
                     return Err(Failure {
@@ -1111,6 +1135,7 @@ impl Capture {
             Some(dialer) => Upstream::Tunnel(dialer),
             None => Upstream::Direct {
                 allow_private: self.config.allow_private,
+                refuse_own: false,
             },
         };
         tokio::spawn(async move {
@@ -1789,7 +1814,7 @@ mod tests {
 
     #[test]
     fn refuses_the_nodes_own_and_private_networks() {
-        let r = |s: &str| refused_address(s.parse().unwrap(), false);
+        let r = |s: &str| refused_address(s.parse().unwrap(), false, &[]);
         for bad in [
             "127.0.0.1",
             "10.1.2.3",
@@ -1812,8 +1837,17 @@ mod tests {
         for good in ["93.184.216.34", "1.1.1.1", "2606:4700:4700::1111"] {
             assert!(r(good).is_none(), "{good}");
         }
-        assert!(refused_address("127.0.0.1".parse().unwrap(), true).is_none());
-        assert!(refused_address("169.254.169.254".parse().unwrap(), true).is_some());
+        assert!(refused_address("127.0.0.1".parse().unwrap(), true, &[]).is_none());
+        assert!(refused_address("169.254.169.254".parse().unwrap(), true, &[]).is_some());
+    }
+
+    #[test]
+    fn own_addresses_are_refused_even_with_private() {
+        let own: Vec<IpAddr> = vec!["192.168.1.10".parse().unwrap()];
+        let r = |s: &str| refused_address(s.parse().unwrap(), true, &own);
+        assert!(r("192.168.1.10").is_some());
+        assert!(r("::ffff:192.168.1.10").is_some());
+        assert!(r("192.168.1.11").is_none());
     }
 
     #[test]
