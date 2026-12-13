@@ -285,7 +285,14 @@ function ExecutionStages({
         className={`m-0 grid list-none grid-cols-1 divide-y divide-line overflow-hidden p-0 sm:grid-cols-3 sm:divide-x sm:divide-y-0 ${CARD}`}
       >
         {stages.map((st, i) => {
-          const state = STAGE_STATE[st.state];
+          // "Failed" is said by the header and the Timeline badge: here the stage that stopped
+          // the run says "Stopped", and a failed run's end is just "Ended".
+          const state =
+            st.state === 'failed'
+              ? st.key === 'ended'
+                ? { tone: 'off' as const, word: 'Ended' }
+                : { tone: 'error' as const, word: 'Stopped' }
+              : STAGE_STATE[st.state];
           // The edge marks where the run stopped: the first failed stage only.
           const stoppedHere = st === stages.find((x) => x.state === 'failed');
           const body = (
