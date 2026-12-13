@@ -76,18 +76,44 @@ pub fn record(path: &Path, serial: &str, ca_sha256: &str, at: SystemTime) -> Res
     Ok(())
 }
 
-pub fn is_set_up(path: &Path, serial: &str, ca_sha256: &str) -> Result<bool> {
-    Ok(read(path)?
-        .get(serial)
-        .is_some_and(|phone| phone.ca_sha256 == ca_sha256))
+/// What the records say of a phone against the Node's current CA.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SetUp {
+    Yes,
+    No,
+    /// Set up for a CA the Node no longer has: the person must run the setup again.
+    OtherCa,
+}
+
+pub fn is_set_up(path: &Path, serial: &str, ca_sha256: &str) -> Result<SetUp> {
+    Ok(match read(path)?.get(serial) {
+        None => SetUp::No,
+        Some(phone) if phone.ca_sha256 == ca_sha256 => SetUp::Yes,
+        Some(_) => SetUp::OtherCa,
+    })
 }
 
 /// Where the phone's Install-a-certificate picker finds the CA.
 const PHONE_CA_PATH: &str = "/sdcard/Download/xenon-capture-ca.crt";
 const ADB_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Run adb with `args`; its exit status and its stdout and stderr, trimmed and joined.
-async fn adb_run(adb: &str, args: &[&str]) -> Result<(bool, String)> {
+/// What adb answered: its exit status, and stdout and stderr each trimmed. stdout alone is
+/// the answer to a query (adb prints its daemon banner on stderr); both make an error's text.
+struct AdbOut {
+    ok: bool,
+    stdout: String,
+    stderr: String,
+}
+
+impl AdbOut {
+    fn text(&self) -> String {
+        format!("{}\n{}", self.stdout, self.stderr)
+            .trim()
+            .to_string()
+    }
+}
+
+async fn adb_run(adb: &str, args: &[&str]) -> Result<AdbOut> {
     let output = tokio::time::timeout(
         ADB_TIMEOUT,
         tokio::process::Command::new(adb)
@@ -98,12 +124,11 @@ async fn adb_run(adb: &str, args: &[&str]) -> Result<(bool, String)> {
     .await
     .with_context(|| format!("adb {} timed out", args.join(" ")))?
     .with_context(|| format!("running {adb}"))?;
-    let text = format!(
-        "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Ok((output.status.success(), text.trim().to_string()))
+    Ok(AdbOut {
+        ok: output.status.success(),
+        stdout: String::from_utf8_lossy(&output.stdout).trim().to_string(),
+        stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+    })
 }
 
 /// Set a real Android phone up to trust the Node's capture CA as a user certificate: push it,
@@ -128,14 +153,15 @@ pub async fn run_setup(adb: &str, state_path: &Path, serial: &str) -> Result<Str
     let der = CertificateDer::from_pem_slice(pem.as_bytes())
         .with_context(|| format!("{} holds no certificate", pem_path.display()))?;
 
-    let (_, state) = adb_run(adb, &["-s", serial, "get-state"]).await?;
-    if state != "device" {
+    let state = adb_run(adb, &["-s", serial, "get-state"]).await?;
+    if state.stdout != "device" {
+        let state = state.text();
         anyhow::bail!("adb says {state:?} for {serial}; it must be attached and authorised");
     }
     let pem_arg = pem_path.to_string_lossy();
-    let (pushed, said) = adb_run(adb, &["-s", serial, "push", &pem_arg, PHONE_CA_PATH]).await?;
-    if !pushed {
-        anyhow::bail!("could not push the CA to {serial}: {said}");
+    let pushed = adb_run(adb, &["-s", serial, "push", &pem_arg, PHONE_CA_PATH]).await?;
+    if !pushed.ok {
+        anyhow::bail!("could not push the CA to {serial}: {}", pushed.text());
     }
     // Some phones exit 0 with "Error: Activity not started", so the words count as well.
     let settings = match adb_run(
@@ -152,8 +178,8 @@ pub async fn run_setup(adb: &str, state_path: &Path, serial: &str) -> Result<Str
     )
     .await
     {
-        Ok((true, out)) if !out.contains("Error") => None,
-        Ok((_, out)) => Some(out),
+        Ok(out) if out.ok && !out.text().contains("Error") => None,
+        Ok(out) => Some(out.text()),
         Err(e) => Some(format!("{e:#}")),
     };
     record(
@@ -214,9 +240,16 @@ mod tests {
     fn records_a_phone_and_finds_it_with_the_same_ca() {
         let (_dir, path) = file();
         record(&path, "A1", "abc", SystemTime::now()).unwrap();
-        assert!(is_set_up(&path, "A1", "abc").unwrap());
-        assert!(!is_set_up(&path, "A1", "other").unwrap());
-        assert!(!is_set_up(&path, "B2", "abc").unwrap());
+        assert_eq!(is_set_up(&path, "A1", "abc").unwrap(), SetUp::Yes);
+        assert_eq!(is_set_up(&path, "B2", "abc").unwrap(), SetUp::No);
+    }
+
+    #[test]
+    fn a_phone_set_up_for_another_ca_is_told_apart_from_an_unknown_one() {
+        let (_dir, path) = file();
+        record(&path, "A1", "abc", SystemTime::now()).unwrap();
+        assert_eq!(is_set_up(&path, "A1", "other").unwrap(), SetUp::OtherCa);
+        assert_eq!(is_set_up(&path, "B2", "other").unwrap(), SetUp::No);
     }
 
     #[test]
@@ -224,8 +257,8 @@ mod tests {
         let (_dir, path) = file();
         record(&path, "A1", "abc", SystemTime::now()).unwrap();
         record(&path, "B2", "def", SystemTime::now()).unwrap();
-        assert!(is_set_up(&path, "A1", "abc").unwrap());
-        assert!(is_set_up(&path, "B2", "def").unwrap());
+        assert_eq!(is_set_up(&path, "A1", "abc").unwrap(), SetUp::Yes);
+        assert_eq!(is_set_up(&path, "B2", "def").unwrap(), SetUp::Yes);
     }
 
     #[cfg(unix)]
@@ -241,7 +274,7 @@ mod tests {
     #[test]
     fn a_missing_file_is_not_set_up() {
         let (_dir, path) = file();
-        assert!(!is_set_up(&path, "A1", "abc").unwrap());
+        assert_eq!(is_set_up(&path, "A1", "abc").unwrap(), SetUp::No);
     }
 
     #[test]
@@ -324,7 +357,23 @@ mod tests {
         // The record holds the DER's hash, the one the Node computes at a session's start.
         use rustls::pki_types::{pem::PemObject, CertificateDer};
         let der = CertificateDer::from_pem_slice(std::fs::read(&pem).unwrap().as_slice()).unwrap();
-        assert!(is_set_up(&records_path(&f.state_path), "S9", &ca_sha256(der.as_ref())).unwrap());
+        assert_eq!(
+            is_set_up(&records_path(&f.state_path), "S9", &ca_sha256(der.as_ref())).unwrap(),
+            SetUp::Yes
+        );
+    }
+
+    #[tokio::test]
+    async fn the_daemon_banner_on_stderr_does_not_refuse_a_good_phone() {
+        let f = Fake::new("device", true);
+        // adb starting its server says so on stderr, ahead of the real answer on stdout.
+        let script = std::fs::read_to_string(&f.adb).unwrap().replace(
+            "get-state) cat",
+            "get-state) echo '* daemon not running; starting now' >&2; cat",
+        );
+        std::fs::write(&f.adb, script).unwrap();
+        run_setup(&f.adb, &f.state_path, "S9").await.unwrap();
+        assert!(f.recorded());
     }
 
     #[tokio::test]

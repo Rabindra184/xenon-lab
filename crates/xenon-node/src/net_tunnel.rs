@@ -801,10 +801,18 @@ impl Network {
         let Some(path) = &self.user_ca_path else {
             return NotInstalled::RealDevice;
         };
+        use crate::android_capture::SetUp;
         let sha = crate::android_capture::ca_sha256(ca.cert_der());
         match crate::android_capture::is_set_up(path, serial, &sha) {
-            Ok(true) => NotInstalled::UserCa,
-            Ok(false) => NotInstalled::RealDevice,
+            Ok(SetUp::Yes) => NotInstalled::UserCa,
+            Ok(SetUp::No) => NotInstalled::RealDevice,
+            Ok(SetUp::OtherCa) => {
+                warn!(
+                    device = serial,
+                    "the phone was set up for another capture CA; run `xenon-node android-capture-setup --serial {serial}` again"
+                );
+                NotInstalled::RealDevice
+            }
             Err(e) => {
                 // A capture never fails on this: it only words the answer.
                 warn!(device = serial, error = %e, "could not read which phones are set up for the capture CA");

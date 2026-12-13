@@ -441,8 +441,8 @@ settings, and the Node then says so at a capturing session's start.
 
 - Real-device acceptance (decrypted HTTPS in Chrome, a debug build with the snippet, a release
   app passed through) is pending.
-- A phone whose user removed the CA, or that was set up for another Node, still answers
-  `user_ca` until its record is replaced; the HAR shows `not_decrypted` entries.
+- A phone whose user later removed or replaced the CA still answers `user_ca`, since the record
+  cannot see the phone's store, until its record is replaced; the HAR shows `not_decrypted` entries.
 
 ## Consequences
 
