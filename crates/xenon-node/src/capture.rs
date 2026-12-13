@@ -305,10 +305,41 @@ fn ca_params() -> CertificateParams {
     params
 }
 
+/// The certificate at `<state>.capture-ca.pem` when it is `key`'s; else `fresh`, written there.
+fn kept_certificate(
+    state_path: &Path,
+    key: &KeyPair,
+    fresh: &rcgen::Certificate,
+) -> Result<(String, CertificateDer<'static>)> {
+    use rustls::pki_types::pem::PemObject;
+    let path = state_path.with_extension("capture-ca.pem");
+    let spki = key.public_key_der();
+    if let Ok(pem) = std::fs::read_to_string(&path) {
+        if let Ok(der) = CertificateDer::from_pem_slice(pem.as_bytes()) {
+            // Ours when it carries this key: a certificate left beside another key is replaced.
+            if der.windows(spki.len()).any(|w| w == spki.as_slice()) {
+                return Ok((pem, der));
+            }
+        }
+    }
+    let pem = fresh.pem();
+    let tmp = path.with_extension("pem.tmp");
+    std::fs::write(&tmp, &pem).with_context(|| format!("writing {}", tmp.display()))?;
+    // Public, like the profile made from it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644))?;
+    }
+    std::fs::rename(&tmp, &path).with_context(|| format!("writing {}", path.display()))?;
+    Ok((pem, fresh.der().clone()))
+}
+
 impl CaptureCa {
-    /// Load the CA key from `<state>.capture-ca.key`, or make one. The certificate is rebuilt
-    /// from fixed parameters and the key every start: the same subject and key, so a phone that
-    /// trusts it keeps trusting it (only the signature bytes differ).
+    /// Load the CA key from `<state>.capture-ca.key`, or make one, and its certificate from
+    /// `<state>.capture-ca.pem`, made from the key once. Kept, not rebuilt each start: an ECDSA
+    /// signature differs every time it is made, and an iPhone's profile (`ios_proxy`) must hold
+    /// the very certificate the Node sends in its chain.
     pub fn load_or_create(state_path: &Path) -> Result<Arc<Self>> {
         let key_path = state_path.with_extension("capture-ca.key");
         let ca_key = match std::fs::read_to_string(&key_path) {
@@ -337,10 +368,12 @@ impl CaptureCa {
                 key
             }
         };
+        // Signs the leaves: their issuer is the subject and key, which the kept one shares.
         let ca_cert = ca_params().self_signed(&ca_key)?;
+        let (cert_pem, ca_der) = kept_certificate(state_path, &ca_key, &ca_cert)?;
         Ok(Arc::new(CaptureCa {
-            cert_pem: ca_cert.pem(),
-            ca_der: ca_cert.der().clone(),
+            cert_pem,
+            ca_der,
             ca_cert,
             ca_key,
             leaf_key: KeyPair::generate()?,
@@ -2132,9 +2165,23 @@ mod tests {
             let mode = std::fs::metadata(&key).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
-        // The same key on the next start (an ECDSA signature differs each time it is made).
+        // The same key, and the very same certificate, on the next start: what a phone trusts
+        // is byte for byte what the Node sends.
         let again = CaptureCa::load_or_create(&state).unwrap();
         assert_eq!(ca.ca_key.public_key_raw(), again.ca_key.public_key_raw());
+        assert_eq!(ca.cert_der(), again.cert_der());
+        assert_eq!(ca.cert_pem, again.cert_pem);
+        // A certificate that is not this key's is replaced, and the replacement kept.
+        std::fs::write(state.with_extension("capture-ca.pem"), "not a certificate").unwrap();
+        let mended = CaptureCa::load_or_create(&state).unwrap();
+        assert_eq!(
+            mended.cert_der(),
+            CaptureCa::load_or_create(&state).unwrap().cert_der()
+        );
+        assert!(mended
+            .cert_der()
+            .windows(mended.public_key_der().len())
+            .any(|w| w == mended.public_key_der()));
         std::fs::remove_dir_all(&base).unwrap();
     }
 

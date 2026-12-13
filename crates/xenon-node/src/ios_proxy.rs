@@ -445,8 +445,12 @@ impl Registry {
         }
         for udid in moved {
             // Out of the range, so `port_for` gives it a free one.
+            // Its PAC fetch named the old port: on the new one it is not set up until it fetches
+            // again, and no address may use it before then.
             if let Some(phone) = self.phones.get_mut(&udid) {
                 phone.port = 0;
+                phone.pac_seen_at = None;
+                phone.pac_addr = None;
             }
             if let Err(e) = self.port_for(&udid) {
                 tracing::warn!(udid, "iOS capture: the phone lost its port: {e:#}");
@@ -599,6 +603,43 @@ pub fn mobileconfig(ca_der: &[u8], ca_sha256: &str, node_name: &str) -> String {
     String::from_utf8(out).expect("XML plist is UTF-8")
 }
 
+/// The setup command works on the running Node's own files, or refuses: another state path would
+/// mint a CA no phone's Node uses, and files made by another user (root) the Node cannot open.
+fn check_state(state_path: &Path, uid: u32) -> Result<()> {
+    let key = state_path.with_extension("capture-ca.key");
+    if !key.exists() {
+        bail!(
+            "no capture CA for the Node state {}: start the Node once first, or set XENON_NODE_STATE (or XENON_NODE_NAME) as the Node has it",
+            state_path.display()
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let registry = Registry::path_for(state_path);
+        for path in [
+            state_path.to_path_buf(),
+            key,
+            state_path.with_extension("capture-ca.pem"),
+            registry.clone(),
+            registry.with_extension("json.lock"),
+        ] {
+            if let Ok(meta) = std::fs::metadata(&path) {
+                if meta.uid() != uid {
+                    bail!(
+                        "{} is owned by user {}, not by you (user {uid}): run the setup as the Node's user",
+                        path.display(),
+                        meta.uid()
+                    );
+                }
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = uid;
+    Ok(())
+}
+
 /// `xenon-node ios-capture-setup`: write the CA profile to `out_dir`, record the phone as set up
 /// again (not set up until it fetches its PAC file), and return what to tell the person.
 pub fn run_setup(
@@ -612,6 +653,10 @@ pub fn run_setup(
     if !valid_udid(udid) {
         bail!("{udid:?} is not an iPhone udid (letters, digits and dashes)");
     }
+    #[cfg(unix)]
+    check_state(state_path, unsafe { libc::geteuid() })?;
+    #[cfg(not(unix))]
+    check_state(state_path, 0)?;
     let ca = CaptureCa::load_or_create(state_path)?;
     let hash = ca_sha256(&ca);
     std::fs::create_dir_all(out_dir).with_context(|| format!("creating {}", out_dir.display()))?;
@@ -1691,6 +1736,8 @@ console.log(JSON.stringify(hosts.map((h) => f('http://x/', h))));
             allow_private: true,
         };
         let udid = "00008150-000A1B2C3D4E001C";
+        // The Node started once: its CA exists.
+        let node_ca = CaptureCa::load_or_create(&state).unwrap();
         let text = run_setup(&state, "lab", &config, "lab-mac.local", udid, &out).unwrap();
         let profile = out.join(format!("{udid}-capture-ca.mobileconfig"));
         assert!(profile.is_file());
@@ -1709,7 +1756,86 @@ console.log(JSON.stringify(hosts.map((h) => f('http://x/', h))));
             (19100, ca_sha256(&ca).as_str())
         );
         assert!(!registry.is_set_up(udid, &ca_sha256(&ca)));
+        // The phone trusts the very certificate the Node puts in its chain.
+        let written = std::fs::read_to_string(&profile).unwrap();
+        let payload = plist::Value::from_reader_xml(written.as_bytes()).unwrap();
+        let der = payload.as_dictionary().unwrap()["PayloadContent"]
+            .as_array()
+            .unwrap()[0]
+            .as_dictionary()
+            .unwrap()["PayloadContent"]
+            .as_data()
+            .unwrap()
+            .to_vec();
+        assert_eq!(der, node_ca.cert_der());
+        assert_eq!(der, ca.cert_der());
         assert!(run_setup(&state, "lab", &config, "lab-mac.local", "../x", &out).is_err());
+    }
+
+    fn setup_config() -> IosProxyConfig {
+        IosProxyConfig {
+            bind: "192.168.1.10".parse().unwrap(),
+            allow: vec!["192.168.1.0/24".parse().unwrap()],
+            ports: 19100..=19199,
+            pac_port: 19099,
+            allow_private: true,
+        }
+    }
+
+    #[test]
+    fn setup_refuses_a_state_whose_node_never_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("node-wrong.json");
+        let err = run_setup(
+            &state,
+            "lab",
+            &setup_config(),
+            "lab-mac.local",
+            "00008150-000A1B2C3D4E001C",
+            &dir.path().join("out"),
+        )
+        .unwrap_err();
+        let message = format!("{err:#}");
+        assert!(message.contains("start the Node once first"), "{message}");
+        assert!(message.contains(&state.display().to_string()), "{message}");
+        // Nothing made: no fresh CA, no record.
+        assert!(!state.with_extension("capture-ca.key").exists());
+        assert!(!Registry::path_for(&state).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn setup_refuses_a_state_owned_by_another_user() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("node.json");
+        CaptureCa::load_or_create(&state).unwrap();
+        let me = unsafe { libc::geteuid() };
+        assert!(check_state(&state, me).is_ok());
+        let message = format!("{:#}", check_state(&state, me + 1).unwrap_err());
+        assert!(message.contains("owned by"), "{message}");
+        assert!(message.contains("capture-ca.key"), "{message}");
+    }
+
+    #[test]
+    fn a_phone_moved_off_a_shared_port_must_fetch_its_pac_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.ios-proxy.json");
+        // The file gives port 19100 to B, set up later; this copy gave it to A, fetched.
+        let mut other = Registry::load(&path).unwrap();
+        other.reset("B", "ca");
+        let mut node = Registry::load(&dir.path().join("elsewhere.json")).unwrap();
+        node.reset("A", "ca");
+        node.pac_served("A", "192.168.1.50".parse().unwrap(), Utc::now());
+        std::thread::sleep(StdDuration::from_millis(5));
+        other.reset("B", "ca");
+        other.save().unwrap();
+        node.path = path.clone();
+        node.save().unwrap();
+        assert_eq!(node.phone("B").unwrap().port, 19100);
+        let a = node.phone("A").unwrap();
+        assert_ne!(a.port, 19100);
+        // Its old address proved nothing about the new port.
+        assert_eq!((a.pac_seen_at, a.pac_addr), (None, None));
     }
 
     #[test]
@@ -1719,7 +1845,8 @@ console.log(JSON.stringify(hosts.map((h) => f('http://x/', h))));
         assert!(!is_set_up("SNAP-1"));
         note_set_up("SNAP-1", true);
         assert!(is_set_up("SNAP-1"));
-        assert!(changes.has_changed().unwrap() || *changes.borrow() != before);
+        assert!(changes.has_changed().unwrap());
+        assert_ne!(*changes.borrow_and_update(), before);
         note_set_up("SNAP-1", false);
         assert!(!is_set_up("SNAP-1"));
     }
