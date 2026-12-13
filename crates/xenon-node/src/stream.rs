@@ -918,6 +918,7 @@ mod tests {
             ideviceinstaller: "ideviceinstaller".into(),
             cleanup_keep: Vec::new(),
             android_settings_apk: None,
+            ios_proxy: None,
         };
         Streams::new(&config, book, watch::channel(Vec::new()).1)
     }

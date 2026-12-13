@@ -26,6 +26,7 @@ pub mod ios_hold;
 pub mod ios_instruments;
 pub mod ios_location;
 pub mod ios_pasteboard;
+pub mod ios_proxy;
 pub mod ios_usb;
 pub mod ios_wake;
 pub mod leases;

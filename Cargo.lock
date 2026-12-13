@@ -2620,6 +2620,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "idevice",
+ "ipnet",
  "libc",
  "md-5",
  "opentelemetry",

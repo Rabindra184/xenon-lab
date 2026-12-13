@@ -12,6 +12,7 @@ base64.workspace = true
 chrono.workspace = true
 futures-util.workspace = true
 idevice.workspace = true
+ipnet = "2"
 plist.workspace = true
 rcgen.workspace = true
 hyper.workspace = true

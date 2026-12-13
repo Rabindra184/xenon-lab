@@ -56,6 +56,9 @@ pub struct Config {
     /// simulated location (docs/adr/0024). `XENON_ANDROID_SETTINGS_APK`, else the copy Appium's
     /// UiAutomator2 driver installed under `~/.appium`; without one, neither is offered.
     pub android_settings_apk: Option<PathBuf>,
+    /// `XENON_IOS_CAPTURE_*`: network capture of real iPhones through a per-phone proxy; off
+    /// unless `XENON_IOS_CAPTURE_BIND` is set (`ios_proxy.rs`).
+    pub ios_proxy: Option<crate::ios_proxy::IosProxyConfig>,
 }
 
 impl Config {
@@ -141,6 +144,7 @@ impl Config {
                 let apk = home.join(APPIUM_SETTINGS_APK);
                 apk.is_file().then_some(apk)
             }),
+            ios_proxy: crate::ios_proxy::parse_config(|name| std::env::var(name).ok())?,
         })
     }
 }
