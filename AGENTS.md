@@ -402,7 +402,7 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   untouched, never decrypted, recorded or logged; the Node's own addresses and loopback are
   always refused, private ones dialled unless `_PRIVATE=0`. Attaching ends the phone's idle
   connections; the HAR says connections opened before are missing, or that nothing reached the
-  proxy. The Hub matches on `network.capture`; simulators refused. Not built: HTTP/2 to the
+  proxy. The Hub matches on `network.capture`; a simulator never lists it. Not built: HTTP/2 to the
   phone, QUIC, cellular. The only
   other artifact route that serves bytes is `/log`: a `device_log`'s last 2 MiB as text, cut at a
   line, for the session page's log viewer (`web/src/screens/DeviceLogViewer.tsx`).
@@ -790,7 +790,7 @@ with a larger `XENON_RECORDING_MAX_SIZE`).
 `ffmpeg` on PATH; without one with overlay, concat, png and H.264, burn-in answers 501).
 
 Node-side extras: `XENON_IOS_CAPTURE_BIND` (the Mac mini's LAN address; unset, iPhone network
-capture is off) with `XENON_IOS_CAPTURE_ALLOW` (CIDR list of the phones' network, required with
+capture is off) with `XENON_IOS_CAPTURE_ALLOW` (comma list of CIDRs or single addresses of the phones' network, required with
 `_BIND`), `XENON_IOS_CAPTURE_PORTS` (`19100-19199`, one port per phone),
 `XENON_IOS_CAPTURE_PAC_PORT` (19099) and `XENON_IOS_CAPTURE_PRIVATE` (on with `_BIND`; `0`
 sends private hosts `DIRECT` and refuses them); `XENON_SIMULATOR_APP_INSTALL=1` (library builds may be installed on this

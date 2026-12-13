@@ -331,7 +331,7 @@ dedicated test phones, so that is acceptable.
   idle and the HAR is uploaded as for Android. Attaching a capture closes the phone's idle
   connections so that apps already running reconnect through the proxy and are captured; the HAR
   still says once that connections opened before the capture began are not included. If no
-  connection reached the port during the session, the HAR and the live view carry a comment
+  connection reached the port during the session, the HAR carries a comment
   saying so and naming the likely causes (cellular, Wi-Fi off, proxy removed), so it is never
   read as "the app made no requests". An untrusted CA shows as `not_decrypted` entries.
 - **A phone is offered** (`network.capture`) only while the PAC server and its port are up and the
@@ -349,8 +349,9 @@ dedicated test phones, so that is acceptable.
   link-local and metadata, unspecified, multicast, and every address of the Node's own machine,
   so a phone cannot reach the Node's or the Hub's own services through it. Android's guards are
   unchanged. This amends ADR-0025's "the Node never dials a target" a second time.
-- **The Hub** no longer refuses iOS; matching on `network.capture` decides. A simulator is still
-  refused, with its own message.
+- **The Hub** no longer refuses iOS; matching on `network.capture` decides. The Hub has no simulator refusal of
+  its own: a simulator never lists `network.capture`, so it is never matched, and a Node reached
+  anyway answers that the iPhone is not set up for network capture.
 - **Setup command.** It runs as the Node's user with the Node's environment, after the Node has
   started once (it refuses when the state's CA key does not exist or a state file belongs to
   another user), prints the port, the PAC URL and the steps, writes the profile
@@ -362,7 +363,7 @@ dedicated test phones, so that is acceptable.
 - Real-device acceptance (decrypted HTTPS in the HAR and live view, a pinned app as
   `not_decrypted`, the PAC fallback measured, the no-traffic comment) is pending.
 - Not built for iPhones: simulators; HTTP/2 to the phone; HTTP/3 and QUIC; apps that ignore the
-  proxy; cellular.
+  proxy; cellular; the no-traffic warning in the live view (it is in the HAR only).
 - Every Wi-Fi connection of a set-up phone passes the Node while it runs. Nothing but a capturing
   session records or decrypts it.
 

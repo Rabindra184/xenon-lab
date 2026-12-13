@@ -162,8 +162,8 @@ tunnel above. The second builds on the one measured half:
 
 It could only serve apps pointed at `http://127.0.0.1:<port>` and would mean changing
 WebDriverAgent. It isn't built. iOS sessions asking for a tunnel are refused with that reason. (An iPhone can be
-captured, not tunnelled: ADR-0034, amendment 2026-12-13, uses a per-phone proxy set on the phone
-once, and amends this ADR's "the Node never dials a target" for that case.)
+captured, not tunnelled: ADR-0034, amendment 2026-12-13, uses a per-phone proxy set on the
+phone once, and amends this ADR's "the Node never dials a target" for that case.)
 
 ### Relay framing and bounds
 
