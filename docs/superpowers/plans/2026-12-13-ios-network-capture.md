@@ -143,7 +143,7 @@ Throwaway, no product code. Decides whether the PAC design holds.
 - Consumes: `PhoneProxies::attach`, `connections_seen` (Task 3).
 - Produces: the session's `CaptureRun` for iOS holds the `AttachGuard`; dropping it at the session's end (or failed start) detaches before `upload_har`.
   - HAR comments (exact text):
-    - no traffic: `"No connection from the phone reached the Node's proxy during this session. Check that the phone is on Wi-Fi (not cellular) and that its Wi-Fi proxy is set to Automatic with its Xenon PAC URL."`
+    - no traffic: `"No connection from the phone reached the Node's proxy during this session. Check that the phone is on Wi-Fi (not cellular) and that its Wi-Fi proxy is set to Automatic with its Xenon PAC URL. If the phone changed address since it fetched its PAC file, turn its Wi-Fi off and on so it fetches it again."`
     - always on iOS: `"Connections the phone opened before the capture began are not included."`
 
 - [ ] **Step 1: Write failing tests**

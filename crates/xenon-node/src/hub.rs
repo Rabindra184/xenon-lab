@@ -159,8 +159,9 @@ impl Agent {
             let ca_sha256 = crate::ios_proxy::ca_sha256(&ca);
             automation = automation.with_capture(ca, client);
             // iPhones are captured through their own proxy ports, set up once (ios_proxy.rs).
-            // Off without a configuration; a failure here leaves iPhones uncapturable, never
-            // the Node down.
+            // Off without a configuration. A malformed XENON_IOS_CAPTURE_* has already stopped
+            // the Node at config parse; a failure to serve here (no name, the PAC port taken)
+            // leaves iPhones uncapturable and the rest of the Node running.
             if let Some(ios) = config.ios_proxy.clone() {
                 match crate::ios_proxy::proxy_host() {
                     None => warn!("iOS capture is off: this machine has no name phones can reach"),

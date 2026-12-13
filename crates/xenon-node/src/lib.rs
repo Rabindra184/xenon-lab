@@ -31,6 +31,7 @@ pub mod ios_proxy;
 pub mod ios_usb;
 pub mod ios_wake;
 pub mod leases;
+pub mod limits;
 pub mod live_logs;
 pub mod metrics;
 pub mod mp4;

@@ -105,6 +105,19 @@ async fn main() -> Result<()> {
         info!(collector = to, "exporting OpenTelemetry spans");
     }
 
+    // Before anything opens a socket. A failure leaves the limit as it was: worth a warning, not
+    // a refusal to start.
+    #[cfg(unix)]
+    if !run_test && !ios_setup {
+        match xenon_node::limits::raise_open_files_limit() {
+            Ok((before, after)) if after != before => {
+                info!(before, after, "raised the open files limit")
+            }
+            Ok((_, after)) => info!(limit = after, "open files limit"),
+            Err(e) => warn!("cannot raise the open files limit: {e}"),
+        }
+    }
+
     if run_test {
         let code = native::cli(&args[1..]).await?;
         std::process::exit(code);

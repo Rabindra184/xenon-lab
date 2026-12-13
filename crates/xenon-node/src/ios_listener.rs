@@ -19,7 +19,7 @@ use hyper_util::rt::TokioIo;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::convert::Infallible;
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
@@ -28,12 +28,33 @@ use tokio_util::sync::CancellationToken;
 
 type Body = BoxBody<Bytes, hyper::Error>;
 
+/// What an idle phone (no session capturing it) may hold open. Its connections live as long as
+/// its apps keep them, and each holds a descriptor of the Node's: a phone opening and leaving
+/// connections must not run the Node out of them.
+#[derive(Debug, Clone, Copy)]
+pub struct IdleLimits {
+    /// A connection or tunnel with no byte either way for this long is closed.
+    pub timeout: Duration,
+    /// Open idle connections (each with the tunnel it became) per phone; more are refused.
+    pub max_connections: usize,
+}
+
+impl Default for IdleLimits {
+    fn default() -> Self {
+        IdleLimits {
+            timeout: Duration::from_secs(10 * 60),
+            max_connections: 256,
+        }
+    }
+}
+
 /// One listener per phone, bound for as long as this lives.
 pub struct PhoneProxies {
     config: Arc<IosProxyConfig>,
     registry: Arc<Mutex<Registry>>,
     /// The one guard for both idle and captured connections: the Node's own addresses refused.
     upstream: Upstream,
+    limits: IdleLimits,
     phones: Mutex<HashMap<String, Phone>>,
 }
 
@@ -49,6 +70,8 @@ struct PhoneState {
     /// `attach` cancels, or the capture's.
     route: Mutex<Route>,
     seen: AtomicU64,
+    /// Idle connections open now, against `IdleLimits::max_connections`.
+    idle_open: AtomicUsize,
 }
 
 struct Route {
@@ -82,7 +105,7 @@ impl PhoneProxies {
     /// Bind every phone on record. A port that cannot be bound is logged and skipped, so one
     /// phone's port taken by something else costs only that phone.
     pub fn start(config: Arc<IosProxyConfig>, registry: Arc<Mutex<Registry>>) -> Arc<Self> {
-        Self::start_with(config, registry, OwnGuard::Live)
+        Self::start_limited(config, registry, OwnGuard::Live, IdleLimits::default())
     }
 
     /// `own` in place of this machine's addresses (`Off`: loopback upstreams reachable).
@@ -92,17 +115,19 @@ impl PhoneProxies {
         registry: Arc<Mutex<Registry>>,
         own: OwnGuard,
     ) -> Arc<Self> {
-        Self::start_with(config, registry, own)
+        Self::start_limited(config, registry, own, IdleLimits::default())
     }
 
-    fn start_with(
+    pub(crate) fn start_limited(
         config: Arc<IosProxyConfig>,
         registry: Arc<Mutex<Registry>>,
         own: OwnGuard,
+        limits: IdleLimits,
     ) -> Arc<Self> {
         let udids = registry.lock().unwrap().udids();
         let proxies = Arc::new(PhoneProxies {
             upstream: Upstream::direct(config.allow_private, own),
+            limits,
             config,
             registry,
             phones: Mutex::new(HashMap::new()),
@@ -154,6 +179,7 @@ impl PhoneProxies {
                     idle: CancellationToken::new(),
                 }),
                 seen: AtomicU64::new(0),
+                idle_open: AtomicUsize::new(0),
             }),
         };
         let task = tokio::spawn(accept(
@@ -162,6 +188,7 @@ impl PhoneProxies {
             self.config.clone(),
             self.registry.clone(),
             self.upstream.clone(),
+            self.limits,
         ));
         phones.insert(udid.to_string(), Phone { port, state, task });
         Ok(port)
@@ -408,6 +435,7 @@ async fn accept(
     config: Arc<IosProxyConfig>,
     registry: Arc<Mutex<Registry>>,
     upstream: Upstream,
+    limits: IdleLimits,
 ) {
     loop {
         let (stream, peer) = match listener.accept().await {
@@ -424,6 +452,7 @@ async fn accept(
             continue;
         }
         state.seen.fetch_add(1, Ordering::SeqCst);
+        note_use(&state.udid, &registry);
         let (capture, idle_token) = {
             let route = state.route.lock().unwrap();
             (route.capture.clone(), route.idle.clone())
@@ -431,9 +460,140 @@ async fn accept(
         let upstream = upstream.clone();
         match capture {
             // Closed just after it was read: `serve_one` ends at once, and the phone retries.
-            Some(capture) => tokio::spawn(capture.serve_one(stream, upstream)),
-            None => tokio::spawn(idle(stream, upstream, idle_token)),
+            Some(capture) => {
+                tokio::spawn(capture.serve_one(stream, upstream));
+            }
+            None => match IdleSlot::take(&state, limits.max_connections) {
+                Some(slot) => {
+                    tokio::spawn(idle(stream, upstream, idle_token, slot, limits.timeout));
+                }
+                // Closed unanswered: the phone's apps retry once one of its others closes.
+                None => tracing::debug!("iOS capture: an idle phone holds too many connections"),
+            },
         };
+    }
+}
+
+/// The phone used its port: written down at most hourly (`Registry::note_used`), off the accept
+/// loop, so the 30-day prune never forgets a phone in use that seldom refetches its PAC file.
+fn note_use(udid: &str, registry: &Arc<Mutex<Registry>>) {
+    let due = registry
+        .lock()
+        .is_ok_and(|mut r| r.note_used(udid, chrono::Utc::now()));
+    if due {
+        let registry = registry.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Ok(mut registry) = registry.lock() {
+                if let Err(e) = registry.save() {
+                    tracing::warn!("iOS capture: cannot save the phone record: {e:#}");
+                }
+            }
+        });
+    }
+}
+
+/// One of a phone's idle connections, counted until it (and any tunnel it became) is gone.
+struct IdleSlot(Arc<PhoneState>);
+
+impl IdleSlot {
+    fn take(state: &Arc<PhoneState>, max: usize) -> Option<Self> {
+        // Taken, then given back if over: the phone's one accept loop is the only taker.
+        if state.idle_open.fetch_add(1, Ordering::SeqCst) >= max {
+            state.idle_open.fetch_sub(1, Ordering::SeqCst);
+            return None;
+        }
+        Some(IdleSlot(state.clone()))
+    }
+}
+
+impl Drop for IdleSlot {
+    fn drop(&mut self) {
+        self.0.idle_open.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// When a connection last moved a byte either way.
+struct Activity {
+    start: tokio::time::Instant,
+    last_ms: AtomicU64,
+}
+
+impl Activity {
+    fn new() -> Self {
+        Activity {
+            start: tokio::time::Instant::now(),
+            last_ms: AtomicU64::new(0),
+        }
+    }
+
+    fn touch(&self) {
+        let ms = self.start.elapsed().as_millis() as u64;
+        self.last_ms.fetch_max(ms, Ordering::Relaxed);
+    }
+
+    /// Returns once nothing moved for `timeout`.
+    async fn quiet_for(&self, timeout: Duration) {
+        loop {
+            let last = self.start + Duration::from_millis(self.last_ms.load(Ordering::Relaxed));
+            let quiet = last.elapsed();
+            if quiet >= timeout {
+                return;
+            }
+            tokio::time::sleep(timeout - quiet).await;
+        }
+    }
+}
+
+/// The phone's side of an idle connection: every byte read or written is activity. It holds the
+/// connection's slot, and lives on in the tunnel a `CONNECT` makes of it; dropped, it ends the
+/// connection's watchdog.
+struct Tracked {
+    inner: TcpStream,
+    activity: Arc<Activity>,
+    _slot: IdleSlot,
+    _gone: tokio_util::sync::DropGuard,
+}
+
+impl tokio::io::AsyncRead for Tracked {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let polled = std::pin::Pin::new(&mut self.inner).poll_read(cx, buf);
+        if buf.filled().len() > before {
+            self.activity.touch();
+        }
+        polled
+    }
+}
+
+impl tokio::io::AsyncWrite for Tracked {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        let polled = std::pin::Pin::new(&mut self.inner).poll_write(cx, buf);
+        if matches!(polled, std::task::Poll::Ready(Ok(n)) if n > 0) {
+            self.activity.touch();
+        }
+        polled
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
     }
 }
 
@@ -457,7 +617,33 @@ fn admitted(peer: IpAddr, udid: &str, config: &IosProxyConfig, registry: &Mutex<
 //
 // No `tracing` event here may carry a host, URL or `Refusal::reason` (which names the host).
 
-async fn idle(phone: TcpStream, upstream: Upstream, ended: CancellationToken) {
+async fn idle(
+    phone: TcpStream,
+    upstream: Upstream,
+    attached: CancellationToken,
+    slot: IdleSlot,
+    timeout: Duration,
+) {
+    // Ends the connection and the tunnel it may become: on an attach, or when quiet too long.
+    let ended = attached.child_token();
+    let activity = Arc::new(Activity::new());
+    let gone = CancellationToken::new();
+    {
+        let (ended, activity, gone) = (ended.clone(), activity.clone(), gone.clone());
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = ended.cancelled() => {}
+                _ = gone.cancelled() => {}
+                _ = activity.quiet_for(timeout) => ended.cancel(),
+            }
+        });
+    }
+    let phone = Tracked {
+        inner: phone,
+        activity,
+        _slot: slot,
+        _gone: gone.drop_guard(),
+    };
     let token = ended.clone();
     let service = service_fn(move |req: Request<Incoming>| {
         let upstream = upstream.clone();
@@ -1117,7 +1303,9 @@ mod tests {
     #[tokio::test]
     async fn the_guard_lets_through_an_address_not_the_nodes() {
         let Some(lan) = lan_address() else {
-            eprintln!("skipped: this machine has no non-loopback IPv4 address");
+            eprintln!(
+                "SKIPPED the_guard_lets_through_an_address_not_the_nodes: this machine has no non-loopback IPv4 address"
+            );
             return;
         };
         let l = TcpListener::bind((lan, 0)).await.unwrap();
@@ -1362,9 +1550,9 @@ mod tests {
         (config, base)
     }
 
-    async fn fetch_pac(port: u16, udid: &str) -> String {
+    async fn fetch_pac(port: u16, udid: &str, token: &str) -> String {
         let mut s = TcpStream::connect((LOOPBACK, port)).await.unwrap();
-        s.write_all(format!("GET /ios/{udid}.pac HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes())
+        s.write_all(format!("GET /ios/{udid}/{token}.pac HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes())
             .await
             .unwrap();
         let mut out = String::new();
@@ -1428,15 +1616,16 @@ mod tests {
         .unwrap();
         assert!(!crate::ios_proxy::is_set_up(udid));
         // The setup command, another process, while the Node runs.
-        let port = Registry::reset_on_disk(
+        let setup = Registry::reset_on_disk(
             &Registry::path_for(&state),
             config.ports.clone(),
             udid,
             "ca",
         )
         .unwrap();
+        let port = setup.port;
         // The phone fetches its PAC: the Node reloads, serves it and binds the phone's port.
-        let reply = fetch_pac(pac_port, udid).await;
+        let reply = fetch_pac(pac_port, udid, &setup.token).await;
         assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
         assert!(
             reply.contains(&format!("PROXY mac.local:{port}; DIRECT")),
@@ -1454,6 +1643,117 @@ mod tests {
         .unwrap();
         served.refresh();
         assert!(!crate::ios_proxy::is_set_up(udid));
+    }
+
+    /// Limits short enough for a test.
+    fn limited(
+        config: Arc<IosProxyConfig>,
+        registry: Arc<Mutex<Registry>>,
+        timeout: Duration,
+        max_connections: usize,
+    ) -> Arc<PhoneProxies> {
+        PhoneProxies::start_limited(
+            config,
+            registry,
+            OwnGuard::Off,
+            IdleLimits {
+                timeout,
+                max_connections,
+            },
+        )
+    }
+
+    #[tokio::test]
+    async fn an_admitted_connection_stamps_the_phones_use_at_most_hourly() {
+        let (up, _) = http_upstream().await;
+        let (registry, port, _dir) = registry(Some(LOOPBACK));
+        let path = registry.lock().unwrap().path().to_path_buf();
+        let _proxies = unguarded(config("127.0.0.0/8"), registry.clone());
+        assert_eq!(registry.lock().unwrap().phone(UDID).unwrap().used_at, None);
+        let (head, _) = ask(port, &get_head(&format!("http://localhost:{up}/a"))).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let first = registry.lock().unwrap().phone(UDID).unwrap().used_at;
+        assert!(first.is_some(), "the use was not stamped");
+        // Saved, so the 30-day prune of a restarted Node sees it.
+        assert_eq!(
+            Registry::load(&path).unwrap().phone(UDID).unwrap().used_at,
+            first
+        );
+        let (head, _) = ask(port, &get_head(&format!("http://localhost:{up}/b"))).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(registry.lock().unwrap().phone(UDID).unwrap().used_at, first);
+    }
+
+    #[tokio::test]
+    async fn an_idle_connection_quiet_for_the_timeout_is_closed() {
+        let up = keepalive_upstream().await;
+        let (registry, port, _dir) = registry(Some(LOOPBACK));
+        let _proxies = limited(
+            config("127.0.0.0/8"),
+            registry,
+            Duration::from_millis(400),
+            256,
+        );
+        let mut kept = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let url = format!("http://localhost:{up}/kept");
+        // Busy, it stays open past the timeout.
+        for n in 1..=4 {
+            kept.write_all(keepalive_get(&url).as_bytes())
+                .await
+                .unwrap();
+            // Each request reaches the upstream on a connection of its own.
+            assert!(
+                read_answer(&mut kept).await.contains("{\"n\":1}"),
+                "request {n}"
+            );
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        // Quiet, it is closed.
+        assert_closed(&mut kept, "the quiet keep-alive connection").await;
+        // A tunnel the same.
+        let (head, mut tunnel) = ask(port, &connect_head(&format!("localhost:{up}"))).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        tunnel
+            .write_all(keepalive_get("/through").as_bytes())
+            .await
+            .unwrap();
+        assert!(read_answer(&mut tunnel).await.contains("{\"n\":1}"));
+        assert_closed(&mut tunnel, "the quiet tunnel").await;
+    }
+
+    #[tokio::test]
+    async fn a_phone_has_at_most_its_cap_of_idle_connections() {
+        let up = keepalive_upstream().await;
+        let (registry, port, _dir) = registry(Some(LOOPBACK));
+        let proxies = limited(config("127.0.0.0/8"), registry, Duration::from_secs(600), 2);
+        let url = format!("http://localhost:{up}/kept");
+        let mut open = Vec::new();
+        for _ in 0..2 {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            s.write_all(keepalive_get(&url).as_bytes()).await.unwrap();
+            assert!(read_answer(&mut s).await.contains("{\"n\":1}"));
+            open.push(s);
+        }
+        // The third is closed unanswered.
+        let (answer, _) = ask(port, &get_head(&url)).await;
+        assert_eq!(answer, "");
+        // One closed frees its place.
+        drop(open.pop());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let (answer, _) = ask(port, &get_head(&url)).await;
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        // A capture is not limited by it.
+        let capture = capture().await;
+        let _attached = proxies.attach(UDID, capture.clone()).unwrap();
+        let mut held = Vec::new();
+        for _ in 0..3 {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            s.write_all(keepalive_get(&url).as_bytes()).await.unwrap();
+            assert!(read_answer(&mut s).await.contains("{\"n\":1}"));
+            held.push(s);
+        }
     }
 
     #[test]

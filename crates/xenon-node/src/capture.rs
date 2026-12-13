@@ -1058,7 +1058,7 @@ pub struct Capture {
 
 /// An iPhone session's HAR when its phone never reached the proxy: an empty HAR alone would read
 /// as an app that made no requests.
-pub const NO_TRAFFIC: &str = "No connection from the phone reached the Node's proxy during this session. Check that the phone is on Wi-Fi (not cellular) and that its Wi-Fi proxy is set to Automatic with its Xenon PAC URL.";
+pub const NO_TRAFFIC: &str = "No connection from the phone reached the Node's proxy during this session. Check that the phone is on Wi-Fi (not cellular) and that its Wi-Fi proxy is set to Automatic with its Xenon PAC URL. If the phone changed address since it fetched its PAC file, turn its Wi-Fi off and on so it fetches it again.";
 
 /// An iPhone's proxy hands a session only the connections opened after it attached; one in flight
 /// at that instant stays outside it.
@@ -2402,7 +2402,7 @@ mod tests {
         assert_eq!(capture.har()["log"]["comment"], NO_TRAFFIC);
         assert_eq!(
             NO_TRAFFIC,
-            "No connection from the phone reached the Node's proxy during this session. Check that the phone is on Wi-Fi (not cellular) and that its Wi-Fi proxy is set to Automatic with its Xenon PAC URL."
+            "No connection from the phone reached the Node's proxy during this session. Check that the phone is on Wi-Fi (not cellular) and that its Wi-Fi proxy is set to Automatic with its Xenon PAC URL. If the phone changed address since it fetched its PAC file, turn its Wi-Fi off and on so it fetches it again."
         );
     }
 
