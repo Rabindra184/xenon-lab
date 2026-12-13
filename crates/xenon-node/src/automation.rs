@@ -1067,6 +1067,7 @@ impl Automation {
         if net.is_some() && self.network.is_none() {
             bail!("this Node serves no network tunnels");
         }
+        let hub_reads_user_ca = capture.as_ref().is_some_and(|(config, _)| config.user_ca);
         // Made before Appium starts: a session that cannot be captured never starts uncaptured.
         let capture = match capture {
             None => None,
@@ -1119,7 +1120,7 @@ impl Automation {
         // (docs/adr/0034). Emulators with root only; the answer says which.
         let ca = match (&capture, &self.network, &self.capture) {
             (Some(_), Some(network), Some((ca, _))) if !ios => {
-                Some(network.install_ca(udid, ca).await)
+                Some(network.install_ca(udid, ca, hub_reads_user_ca).await)
             }
             _ => None,
         };

@@ -21,6 +21,11 @@ export interface CaptureParams {
   include_hosts: string[];
   exclude_hosts: string[];
   mocks: Record<string, unknown>[];
+  /**
+   * This Hub reads the CA reason `user_ca`. Without it a Node answers `real_device`: an older
+   * Hub's strict parse would drop the whole start answer on a reason it does not know.
+   */
+  user_ca: true;
 }
 
 function stringMap(value: unknown, where: string): string | null {
@@ -140,6 +145,7 @@ export function requestedCapture(
     include_hosts: include,
     exclude_hosts: exclude,
     mocks: mocks as Record<string, unknown>[],
+    user_ca: true,
   };
 }
 

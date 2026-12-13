@@ -1039,6 +1039,7 @@ mod tests {
             exclude: vec![],
             mocks: vec![],
             allow_private: true,
+            user_ca: false,
         };
         Capture::new("s1", config, ca, client_config(&[]).unwrap()).unwrap()
     }

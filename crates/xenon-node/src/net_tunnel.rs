@@ -968,8 +968,14 @@ impl Network {
     /// Appium starts (docs/adr/0034). Never fails the session: the capture runs either way, and
     /// the answer says whether the phone will trust it. Taken down with the phone's proxy. Bounded
     /// by [`CA_INSTALL_BUDGET`] and [`CA_TAKE_DOWN_BUDGET`], so `automation.start` stays well
-    /// within the Hub's wait.
-    pub async fn install_ca(&self, serial: &str, ca: &crate::capture::CaptureCa) -> CaInstall {
+    /// within the Hub's wait. `hub_reads_user_ca`: the start's capture carried `user_ca`, so a
+    /// real phone set up for the CA may be answered `user_ca` (an older Hub is told `real_device`).
+    pub async fn install_ca(
+        &self,
+        serial: &str,
+        ca: &crate::capture::CaptureCa,
+        hub_reads_user_ca: bool,
+    ) -> CaInstall {
         use crate::emulator_ca::{self, NotInstalled};
         use xenon_proto::{CaptureCaStatus, CaptureStartAnswer};
         let (install_budget, take_down_budget) = self.ca_budgets;
@@ -1010,7 +1016,7 @@ impl Network {
                 }
             }
             // Refused before anything was changed.
-            Ok(Err(Err(NotInstalled::RealDevice))) => {
+            Ok(Err(Err(NotInstalled::RealDevice))) if hub_reads_user_ca => {
                 return not_installed(self.real_device_reason(serial, ca))
             }
             Ok(Err(Err(why))) => return not_installed(why),
@@ -1361,7 +1367,7 @@ mod tests {
             DEFAULT_DEVICE_PROXY_PORT,
         ));
         let ca = capture_ca(dir.path());
-        let install = network.install_ca("emulator-5554", &ca).await;
+        let install = network.install_ca("emulator-5554", &ca, true).await;
         assert_eq!(install.answer.ca, CaptureCaStatus::Installed, "{install:?}");
         assert!(install.system_trust);
         assert!(fake.is_mounted());
@@ -1386,29 +1392,42 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ca = capture_ca(dir.path());
         let this_ca = crate::android_capture::ca_sha256(ca.cert_der());
-        for (fake, serial, set_up_for, reason) in [
+        // (adb, device, the CA it was set up for, the start carried capture.user_ca, the answer)
+        for (fake, serial, set_up_for, hub_reads_user_ca, reason) in [
             (
                 FakeAdb::new(33, true, false, Install::Ok),
                 "381103b720057ece",
                 None,
+                true,
                 "real_device",
             ),
             (
                 FakeAdb::new(33, true, false, Install::Ok),
                 "381103b720057ece",
                 Some(this_ca.as_str()),
+                true,
                 "user_ca",
+            ),
+            // An older Hub would drop the whole start answer on a reason it does not know.
+            (
+                FakeAdb::new(33, true, false, Install::Ok),
+                "381103b720057ece",
+                Some(this_ca.as_str()),
+                false,
+                "real_device",
             ),
             (
                 FakeAdb::new(34, true, false, Install::Ok),
                 "emulator-5554",
                 None,
+                true,
                 "android_14_or_later",
             ),
             (
                 FakeAdb::new(33, false, false, Install::Ok),
                 "emulator-5554",
                 None,
+                true,
                 "no_root",
             ),
         ] {
@@ -1420,7 +1439,10 @@ mod tests {
             }
             let network = Network::new(fake.adb(), path.clone(), DEFAULT_DEVICE_PROXY_PORT)
                 .with_user_ca_records(set_up);
-            let answer = network.install_ca(serial, &ca).await.answer;
+            let answer = network
+                .install_ca(serial, &ca, hub_reads_user_ca)
+                .await
+                .answer;
             assert_eq!(
                 answer.reason.map(|r| serde_json::to_value(r).unwrap()),
                 Some(serde_json::json!(reason))
@@ -1455,7 +1477,10 @@ mod tests {
             DEFAULT_DEVICE_PROXY_PORT,
         )
         .with_user_ca_records(set_up);
-        let answer = network.install_ca("381103b720057ece", &ca).await.answer;
+        let answer = network
+            .install_ca("381103b720057ece", &ca, true)
+            .await
+            .answer;
         assert_eq!(
             answer.reason,
             Some(xenon_proto::CaptureCaReason::RealDevice)
@@ -1477,7 +1502,10 @@ mod tests {
             DEFAULT_DEVICE_PROXY_PORT,
         )
         .with_user_ca_records(set_up);
-        let answer = network.install_ca("381103b720057ece", &ca).await.answer;
+        let answer = network
+            .install_ca("381103b720057ece", &ca, true)
+            .await
+            .answer;
         assert_eq!(
             answer.reason,
             Some(xenon_proto::CaptureCaReason::RealDevice)
@@ -1494,7 +1522,7 @@ mod tests {
             let fake = FakeAdb::new(33, true, false, install);
             let path = fake.dir.path().join("node.net.json");
             let network = Network::new(fake.adb(), path.clone(), DEFAULT_DEVICE_PROXY_PORT);
-            let install = network.install_ca("emulator-5554", &ca).await;
+            let install = network.install_ca("emulator-5554", &ca, true).await;
             assert_eq!(
                 install.answer.reason,
                 Some(xenon_proto::CaptureCaReason::InstallFailed)
@@ -1521,7 +1549,7 @@ mod tests {
             let mut network = Network::new(fake.adb(), path.clone(), DEFAULT_DEVICE_PROXY_PORT);
             network.ca_budgets = (Duration::from_millis(500), Duration::from_secs(10));
             let started = std::time::Instant::now();
-            let answer = network.install_ca("emulator-5554", &ca).await;
+            let answer = network.install_ca("emulator-5554", &ca, true).await;
             // The start was not held for the script.
             assert!(started.elapsed() < Duration::from_secs(4), "{answer:?}");
             assert_eq!(
@@ -1570,7 +1598,7 @@ mod tests {
         fake.stuck();
         let path = fake.dir.path().join("node.net.json");
         let network = Network::new(fake.adb(), path.clone(), DEFAULT_DEVICE_PROXY_PORT);
-        let install = network.install_ca("emulator-5554", &ca).await;
+        let install = network.install_ca("emulator-5554", &ca, true).await;
         assert_eq!(
             install.answer.ca,
             xenon_proto::CaptureCaStatus::NotInstalled

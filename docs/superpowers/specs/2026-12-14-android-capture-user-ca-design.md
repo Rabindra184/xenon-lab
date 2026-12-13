@@ -64,8 +64,10 @@ command", not "verified"; the HAR is the proof.
 
 **Protocol and Hub.** `user_ca` is a new optional value of the capture CA reason
 (`proto/node-v1/protocol.schema.json`, regenerated types, `crates/xenon-proto`, a fixture). The
-Hub adds it to `CA_REASONS` (`AutomationService.ts`); an older Hub drops an unknown reason, as it
-does now. The audit's `caInstalled` stays false; its reason says `user_ca`.
+Hub adds it to `CA_REASONS` (`AutomationService.ts`). An older Hub's strict parse of the start's
+answer would drop the whole answer (capture, network, a library app's path) on a reason it does not
+know, so the Hub sends `capture.user_ca: true` and the Node answers `user_ca` only to a Hub that
+sends it; to any other it answers `real_device`, as before. The audit's `caInstalled` stays false; its reason says `user_ca`.
 
 **Our app.** Its debug build trusts user CAs with a debug-only override, so release builds are
 unchanged:

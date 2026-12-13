@@ -160,6 +160,10 @@ const PEM =
     // A real Android phone set up once with xenon-node android-capture-setup.
     node.automationStartExtra = { capture: { ca: 'not_installed', reason: 'user_ca' } };
     const userCa = await open({ 'xe:interceptor': true }).expect(200);
+    // The Node answers user_ca only to a Hub that says it reads it: an older Hub's strict parse
+    // would drop the whole start answer.
+    const starts = node.commands.filter((c) => c.command_type === 'automation.start');
+    expect((starts[starts.length - 1].params as any).capture.user_ca).to.equal(true);
     await quit(userCa.body.value.sessionId).expect(200);
     // A malformed answer is never read as installed.
     node.automationStartExtra = { capture: { ca: 'yes' } };
@@ -194,6 +198,7 @@ const PEM =
       include_hosts: ['**.example.com'],
       exclude_hosts: [],
       mocks: [mock],
+      user_ca: true,
     });
     // This (older-style) Node said nothing about its CA: not installed, no reason.
     expect(audited.map((e) => [e.action, e.detail.mocks, e.detail.caInstalled])).to.deep.equal([

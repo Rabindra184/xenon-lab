@@ -1020,7 +1020,7 @@ esac
             records.clone(),
             crate::net_tunnel::DEFAULT_DEVICE_PROXY_PORT,
         );
-        let answer = network.install_ca(&serial, &ca).await.answer;
+        let answer = network.install_ca(&serial, &ca, true).await.answer;
         assert_eq!(
             answer.ca,
             xenon_proto::CaptureCaStatus::Installed,
