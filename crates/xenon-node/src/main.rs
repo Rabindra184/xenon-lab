@@ -52,6 +52,10 @@
 //! (XENON_NODE_STATE or XENON_NODE_NAME, and XENON_IOS_CAPTURE_*). It writes the capture CA
 //! profile to <dir> (default: the current directory) and prints the phone's port, PAC URL and
 //! steps. No Hub connection or lease is needed, and the running Node takes it in without a restart.
+//!
+//! `xenon-node android-capture-setup --serial <serial>` sets a real Android phone up to read HTTPS
+//! through capture (android_capture.rs): it pushes the capture CA to the phone, opens its security
+//! settings, records the phone and prints the steps. Start the Node once first so it has made its CA.
 
 use anyhow::Result;
 use tokio::sync::watch;
@@ -67,6 +71,9 @@ async fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let run_test = args.first().map(String::as_str) == Some("run-test");
     let ios_setup = args.first().map(String::as_str) == Some("ios-capture-setup");
+    let android_setup = args.first().map(String::as_str) == Some("android-capture-setup");
+    // Both setup commands are one-shot tools: no telemetry, no open-files raise.
+    let ios_setup_or_android = ios_setup || android_setup;
     // The log filter is the log's alone, so RUST_LOG never decides what spans are exported; the
     // Node's own spans (telemetry::TARGET) never show in the log.
     let log = telemetry::log_layer(
@@ -77,26 +84,28 @@ async fn main() -> Result<()> {
     // Logged once the log is up. Never the endpoint itself: it may carry credentials.
     let mut spans_failed = None;
     let mut exporting_to = None;
-    let telemetry = if !run_test && !ios_setup && telemetry::enabled(telemetry::process_env) {
-        match telemetry::endpoint(telemetry::process_env) {
-            Err(why) => {
-                spans_failed = Some(why);
-                None
-            }
-            Ok(endpoint) => match telemetry::Telemetry::start(&endpoint, telemetry::resource()) {
-                Ok(t) => {
-                    exporting_to = Some(telemetry::endpoint_for_log(&endpoint));
-                    Some(t)
-                }
-                Err(e) => {
-                    spans_failed = Some(e.to_string());
+    let telemetry =
+        if !run_test && !ios_setup_or_android && telemetry::enabled(telemetry::process_env) {
+            match telemetry::endpoint(telemetry::process_env) {
+                Err(why) => {
+                    spans_failed = Some(why);
                     None
                 }
-            },
-        }
-    } else {
-        None
-    };
+                Ok(endpoint) => match telemetry::Telemetry::start(&endpoint, telemetry::resource())
+                {
+                    Ok(t) => {
+                        exporting_to = Some(telemetry::endpoint_for_log(&endpoint));
+                        Some(t)
+                    }
+                    Err(e) => {
+                        spans_failed = Some(e.to_string());
+                        None
+                    }
+                },
+            }
+        } else {
+            None
+        };
     let spans = telemetry.as_ref().map(|t| t.layer());
     tracing_subscriber::registry().with(log).with(spans).init();
     if let Some(why) = spans_failed {
@@ -108,7 +117,7 @@ async fn main() -> Result<()> {
     // Before anything opens a socket. A failure leaves the limit as it was: worth a warning, not
     // a refusal to start.
     #[cfg(unix)]
-    if !run_test && !ios_setup {
+    if !run_test && !ios_setup_or_android {
         match xenon_node::limits::raise_open_files_limit() {
             Ok((before, after)) if after != before => {
                 info!(before, after, "raised the open files limit")
@@ -130,6 +139,19 @@ async fn main() -> Result<()> {
             }
             Err(e) => {
                 eprintln!("xenon-node ios-capture-setup: {e:#}");
+                std::process::exit(2);
+            }
+        }
+    }
+
+    if android_setup {
+        match android_capture_setup(&args[1..]).await {
+            Ok(text) => {
+                print!("{text}");
+                return Ok(());
+            }
+            Err(e) => {
+                eprintln!("xenon-node android-capture-setup: {e:#}");
                 std::process::exit(2);
             }
         }
@@ -294,4 +316,25 @@ fn ios_capture_setup(args: &[String]) -> Result<String> {
     let state_path = config::state_path(&name)?;
     let out = out.unwrap_or_else(|| std::path::PathBuf::from("."));
     xenon_node::ios_proxy::run_setup(&state_path, &name, &ios, &host, &udid, &out)
+}
+
+const ANDROID_SETUP_USAGE: &str = "usage: xenon-node android-capture-setup --serial <serial>";
+
+/// Set a real Android phone up to trust this Node's capture CA; the text to print.
+async fn android_capture_setup(args: &[String]) -> Result<String> {
+    let mut serial = None;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--serial" => serial = args.next().cloned(),
+            "-h" | "--help" => return Ok(format!("{ANDROID_SETUP_USAGE}\n")),
+            other => anyhow::bail!("unexpected argument {other:?}\n{ANDROID_SETUP_USAGE}"),
+        }
+    }
+    let serial =
+        serial.ok_or_else(|| anyhow::anyhow!("--serial is required\n{ANDROID_SETUP_USAGE}"))?;
+    let name = config::node_name()?;
+    let state_path = config::state_path(&name)?;
+    let adb = std::env::var("XENON_ADB").unwrap_or_else(|_| "adb".to_string());
+    xenon_node::android_capture::run_setup(&adb, &state_path, &serial).await
 }

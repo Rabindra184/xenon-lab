@@ -4,13 +4,14 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::emulator_ca::emulator_serial;
 use crate::ios_proxy::lock_file;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -81,6 +82,124 @@ pub fn is_set_up(path: &Path, serial: &str, ca_sha256: &str) -> Result<bool> {
         .is_some_and(|phone| phone.ca_sha256 == ca_sha256))
 }
 
+/// Where the phone's Install-a-certificate picker finds the CA.
+const PHONE_CA_PATH: &str = "/sdcard/Download/xenon-capture-ca.crt";
+const ADB_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Run adb with `args`; its exit status and its stdout and stderr, trimmed and joined.
+async fn adb_run(adb: &str, args: &[&str]) -> Result<(bool, String)> {
+    let output = tokio::time::timeout(
+        ADB_TIMEOUT,
+        tokio::process::Command::new(adb)
+            .args(args)
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .with_context(|| format!("adb {} timed out", args.join(" ")))?
+    .with_context(|| format!("running {adb}"))?;
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok((output.status.success(), text.trim().to_string()))
+}
+
+/// Set a real Android phone up to trust the Node's capture CA as a user certificate: push it,
+/// open the security settings, record the phone; the steps to print. Nothing is recorded unless
+/// the CA reached the phone.
+pub async fn run_setup(adb: &str, state_path: &Path, serial: &str) -> Result<String> {
+    if emulator_serial(serial) {
+        anyhow::bail!(
+            "an emulator gets the CA in its system store for each capturing session; no setup needed"
+        );
+    }
+    let pem_path = state_path.with_extension("capture-ca.pem");
+    let pem = match std::fs::read_to_string(&pem_path) {
+        Ok(pem) => pem,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            anyhow::bail!("start the Node once first, so it makes its capture CA")
+        }
+        Err(e) => return Err(e).with_context(|| format!("reading {}", pem_path.display())),
+    };
+    // The record is matched against the DER the Node hashes at a session's start, not the text.
+    use rustls::pki_types::{pem::PemObject, CertificateDer};
+    let der = CertificateDer::from_pem_slice(pem.as_bytes())
+        .with_context(|| format!("{} holds no certificate", pem_path.display()))?;
+
+    let (_, state) = adb_run(adb, &["-s", serial, "get-state"]).await?;
+    if state != "device" {
+        anyhow::bail!("adb says {state:?} for {serial}; it must be attached and authorised");
+    }
+    let pem_arg = pem_path.to_string_lossy();
+    let (pushed, said) = adb_run(adb, &["-s", serial, "push", &pem_arg, PHONE_CA_PATH]).await?;
+    if !pushed {
+        anyhow::bail!("could not push the CA to {serial}: {said}");
+    }
+    // Some phones exit 0 with "Error: Activity not started", so the words count as well.
+    let settings = match adb_run(
+        adb,
+        &[
+            "-s",
+            serial,
+            "shell",
+            "am",
+            "start",
+            "-a",
+            "android.settings.SECURITY_SETTINGS",
+        ],
+    )
+    .await
+    {
+        Ok((true, out)) if !out.contains("Error") => None,
+        Ok((_, out)) => Some(out),
+        Err(e) => Some(format!("{e:#}")),
+    };
+    record(
+        &records_path(state_path),
+        serial,
+        &ca_sha256(der.as_ref()),
+        SystemTime::now(),
+    )?;
+
+    let mut text = format!("Pushed the capture CA to {serial} as Download/xenon-capture-ca.crt.\n");
+    match settings {
+        None => text.push_str("The phone's security settings are open.\n"),
+        Some(why) => text.push_str(&format!(
+            "Could not open the phone's security settings ({}); open them yourself.\n",
+            why.lines().next().unwrap_or("no reason given")
+        )),
+    }
+    text.push_str(STEPS);
+    Ok(text)
+}
+
+const STEPS: &str = r#"
+On the phone:
+  1. Settings > Security (Samsung: Biometrics and security > Other security settings).
+  2. Install from device storage (or Encryption & credentials > Install a certificate).
+  3. CA certificate (accept the warning).
+  4. Pick Download/xenon-capture-ca.crt. The phone may ask for your screen lock first.
+
+Then open Chrome through a capturing session to check: its HTTPS shows in the live view and the HAR.
+
+Chrome trusts a user CA; an app only does when its debug build opts in. For an app of yours, add
+this as res/xml/network_security_config.xml and name it with android:networkSecurityConfig on
+<application>; release builds stay unchanged:
+
+<network-security-config>
+  <debug-overrides>
+    <trust-anchors>
+      <certificates src="user" />
+    </trust-anchors>
+  </debug-overrides>
+</network-security-config>
+
+Run this again whenever the Node's capture CA changes. Once set up, a capturing session's start
+answers reason user_ca for this phone.
+"#;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -140,5 +259,121 @@ mod tests {
             ca_sha256(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    // A fake adb: logs its arguments to `log`, answers `get-state` from `state`, fails a push
+    // when `push_fails` exists, and answers `am start` from `am_out` (exit 0, as real phones do).
+    struct Fake {
+        dir: tempfile::TempDir,
+        adb: String,
+        state_path: PathBuf,
+    }
+
+    impl Fake {
+        fn new(state: &str, with_ca: bool) -> Fake {
+            let dir = tempfile::tempdir().unwrap();
+            let p = dir.path();
+            std::fs::write(p.join("state"), state).unwrap();
+            std::fs::write(p.join("am_out"), "Starting: Intent").unwrap();
+            let script = format!(
+                "#!/bin/sh\necho \"$*\" >> {d}/log\ncase \"$3\" in\n get-state) cat {d}/state;;\n push) if [ -e {d}/push_fails ]; then echo 'adb: error: no space' >&2; exit 1; fi;;\n shell) cat {d}/am_out;;\nesac\n",
+                d = p.display()
+            );
+            let adb = p.join("adb");
+            std::fs::write(&adb, script).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&adb, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let state_path = p.join("node.json");
+            if with_ca {
+                let cert = rcgen::generate_simple_self_signed(vec!["x".to_string()]).unwrap();
+                std::fs::write(state_path.with_extension("capture-ca.pem"), cert.cert.pem())
+                    .unwrap();
+            }
+            Fake {
+                adb: adb.to_string_lossy().into_owned(),
+                dir,
+                state_path,
+            }
+        }
+        fn log(&self) -> String {
+            std::fs::read_to_string(self.dir.path().join("log")).unwrap_or_default()
+        }
+        fn recorded(&self) -> bool {
+            records_path(&self.state_path).exists()
+        }
+    }
+
+    #[tokio::test]
+    async fn sets_up_a_phone() {
+        let f = Fake::new("device", true);
+        let text = run_setup(&f.adb, &f.state_path, "S9").await.unwrap();
+        let pem = f.state_path.with_extension("capture-ca.pem");
+        assert!(f.log().contains(&format!(
+            "-s S9 push {} /sdcard/Download/xenon-capture-ca.crt",
+            pem.display()
+        )));
+        assert!(f
+            .log()
+            .contains("-s S9 shell am start -a android.settings.SECURITY_SETTINGS"));
+        assert!(text.contains("xenon-capture-ca.crt"));
+        assert!(text.contains("debug-overrides"));
+        assert!(text.contains("user_ca"));
+        // The record holds the DER's hash, the one the Node computes at a session's start.
+        use rustls::pki_types::{pem::PemObject, CertificateDer};
+        let der = CertificateDer::from_pem_slice(std::fs::read(&pem).unwrap().as_slice()).unwrap();
+        assert!(is_set_up(&records_path(&f.state_path), "S9", &ca_sha256(der.as_ref())).unwrap());
+    }
+
+    #[tokio::test]
+    async fn refuses_an_emulator() {
+        let f = Fake::new("device", true);
+        let e = run_setup(&f.adb, &f.state_path, "emulator-5554")
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("no setup needed"));
+        assert_eq!(f.log(), "");
+        assert!(!f.recorded());
+    }
+
+    #[tokio::test]
+    async fn refuses_before_the_node_made_its_ca() {
+        let f = Fake::new("device", false);
+        let e = run_setup(&f.adb, &f.state_path, "S9").await.unwrap_err();
+        assert!(e.to_string().contains("start the Node once first"));
+        assert!(!f.recorded());
+    }
+
+    #[tokio::test]
+    async fn refuses_an_unauthorized_phone() {
+        let f = Fake::new("unauthorized", true);
+        let e = run_setup(&f.adb, &f.state_path, "S9").await.unwrap_err();
+        assert!(e.to_string().contains("unauthorized"));
+        assert!(!f.log().contains("push"));
+        assert!(!f.recorded());
+    }
+
+    #[tokio::test]
+    async fn a_failed_push_records_nothing() {
+        let f = Fake::new("device", true);
+        std::fs::write(f.dir.path().join("push_fails"), "").unwrap();
+        let e = run_setup(&f.adb, &f.state_path, "S9").await.unwrap_err();
+        assert!(e.to_string().contains("no space"));
+        assert!(!f.recorded());
+    }
+
+    #[tokio::test]
+    async fn settings_not_opening_still_sets_up() {
+        let f = Fake::new("device", true);
+        std::fs::write(
+            f.dir.path().join("am_out"),
+            "Error: Activity not started, unable to resolve Intent",
+        )
+        .unwrap();
+        let text = run_setup(&f.adb, &f.state_path, "S9").await.unwrap();
+        assert!(text.contains("Could not open the phone's security settings"));
+        assert!(f.recorded());
     }
 }
