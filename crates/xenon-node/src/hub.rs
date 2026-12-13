@@ -153,6 +153,25 @@ impl Agent {
         .with_book(book.clone());
         if let (Some(ca), Some(client)) = (capture_ca.clone(), capture_client) {
             automation = automation.with_capture(ca, client);
+            // iPhones are captured through their own proxy ports, set up once (ios_proxy.rs).
+            // Off without a configuration; a failure here leaves iPhones uncapturable, never
+            // the Node down.
+            if let Some(ios) = config.ios_proxy.clone() {
+                match crate::ios_proxy::proxy_host() {
+                    None => warn!("iOS capture is off: this machine has no name phones can reach"),
+                    Some(host) => {
+                        match crate::ios_listener::serve(ios, &config.state_path, host, Utc::now())
+                        {
+                            // The PAC server runs for the life of the process.
+                            Ok(served) => {
+                                automation =
+                                    automation.with_ios_capture(served.proxies, served.registry);
+                            }
+                            Err(e) => warn!("iOS capture is off: {e:#}"),
+                        }
+                    }
+                }
+            }
         }
         let automation = Arc::new(automation);
         // One held connection per iPhone with a simulated location, shared so cleanup can end it.

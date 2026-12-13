@@ -1012,7 +1012,19 @@ pub struct Capture {
     system_trust: AtomicBool,
     /// Cancelled by `close`: every connection, tunnel and upgrade this capture serves ends.
     closed: CancellationToken,
+    /// What the HAR says about itself: `NO_TRAFFIC`, `OPENED_BEFORE` (iPhones only).
+    no_traffic: AtomicBool,
+    opened_before: AtomicBool,
 }
+
+/// An iPhone session's HAR when its phone never reached the proxy: an empty HAR alone would read
+/// as an app that made no requests.
+pub const NO_TRAFFIC: &str = "No connection from the phone reached the Node's proxy during this session. Check that the phone is on Wi-Fi (not cellular) and that its Wi-Fi proxy is set to Automatic with its Xenon PAC URL.";
+
+/// An iPhone's proxy hands a session only the connections opened after it attached; one in flight
+/// at that instant stays outside it.
+pub const OPENED_BEFORE: &str =
+    "Connections the phone opened before the capture began are not included.";
 
 /// How many evicted entries' sequences are remembered, to tell a live reader what it missed.
 const EVICTED_KEPT: usize = 5000;
@@ -1101,6 +1113,8 @@ impl Capture {
             counter: AtomicU64::new(0),
             system_trust: AtomicBool::new(false),
             closed: CancellationToken::new(),
+            no_traffic: AtomicBool::new(false),
+            opened_before: AtomicBool::new(false),
         };
         for raw in &config.mocks {
             capture.add_rule(raw)?;
@@ -1217,7 +1231,38 @@ impl Capture {
     }
 
     pub fn har(&self) -> Value {
-        har_of(&self.entries(), &self.session_id)
+        let mut entries = self.entries();
+        // `close` cuts a pass-through tunnel before its own close is recorded: after it, no
+        // tunnel is still open, whatever its entry says. Sizes it never counted stay 0.
+        if self.is_closed() {
+            let now = Utc::now();
+            for e in entries.iter_mut().filter(|e| e.open) {
+                e.open = false;
+                e.duration_ms = (now - e.started_at).num_milliseconds().max(0) as u64;
+            }
+        }
+        let mut har = har_of(&entries, &self.session_id);
+        let comments: Vec<&str> = [
+            (self.no_traffic.load(Ordering::SeqCst), NO_TRAFFIC),
+            (self.opened_before.load(Ordering::SeqCst), OPENED_BEFORE),
+        ]
+        .into_iter()
+        .filter_map(|(on, text)| on.then_some(text))
+        .collect();
+        if !comments.is_empty() {
+            har["log"]["comment"] = json!(comments.join(" "));
+        }
+        har
+    }
+
+    /// Say in the HAR that nothing reached the proxy during the session.
+    pub fn warn_no_traffic(&self) {
+        self.no_traffic.store(true, Ordering::SeqCst);
+    }
+
+    /// Say in the HAR that connections the phone already had are not in it (iPhones).
+    pub fn note_opened_before(&self) {
+        self.opened_before.store(true, Ordering::SeqCst);
     }
 
     /// The newest rule matching, the plugin's LIFO.
@@ -2295,6 +2340,57 @@ mod tests {
             .unwrap();
             assert!(v.to_string().len() <= ANSWER_BUDGET, "{action}");
         }
+    }
+
+    #[test]
+    fn har_warns_when_nothing_reached_the_proxy() {
+        let capture = bare_capture(10);
+        capture.warn_no_traffic();
+        assert_eq!(capture.har()["log"]["comment"], NO_TRAFFIC);
+        assert_eq!(
+            NO_TRAFFIC,
+            "No connection from the phone reached the Node's proxy during this session. Check that the phone is on Wi-Fi (not cellular) and that its Wi-Fi proxy is set to Automatic with its Xenon PAC URL."
+        );
+    }
+
+    #[test]
+    fn an_iphone_har_says_earlier_connections_are_left_out_after_any_warning() {
+        let capture = bare_capture(10);
+        capture.note_opened_before();
+        assert_eq!(
+            capture.har()["log"]["comment"],
+            "Connections the phone opened before the capture began are not included."
+        );
+        capture.warn_no_traffic();
+        assert_eq!(
+            capture.har()["log"]["comment"],
+            format!("{NO_TRAFFIC} {OPENED_BEFORE}")
+        );
+    }
+
+    #[test]
+    fn an_android_har_carries_no_log_comment() {
+        let capture = bare_capture(10);
+        capture.push(capture.new_entry("GET", "http://x.test/", "x.test"));
+        assert!(capture.har()["log"].get("comment").is_none());
+    }
+
+    /// `close` cuts a pass-through tunnel before its close is recorded: a HAR read after it must
+    /// not show the tunnel as still open. Before the close (Android reads at the session's end),
+    /// an open tunnel stays open.
+    #[test]
+    fn a_tunnel_cut_by_close_is_not_left_open_in_the_har() {
+        let capture = bare_capture(10);
+        let mut tunnel = capture.new_entry("CONNECT", "https://x.test:443", "x.test");
+        tunnel.open = true;
+        tunnel.passthrough = true;
+        capture.push(tunnel);
+        assert_eq!(capture.har()["log"]["entries"][0]["_open"], true);
+        capture.close();
+        let har = capture.har();
+        let entry = &har["log"]["entries"][0];
+        assert_eq!(entry["_open"], false);
+        assert_eq!(entry["comment"], "passed through without decryption");
     }
 
     #[test]

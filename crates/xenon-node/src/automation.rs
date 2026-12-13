@@ -105,8 +105,29 @@ struct Started {
     ca: Option<xenon_proto::CaptureStartAnswer>,
 }
 
+/// Why an iPhone session asking for network capture is refused rather than started uncaptured.
+const IOS_NOT_SET_UP: &str = "this iPhone is not set up for network capture";
+
 /// A session's capture, its session id, and where its HAR goes.
-type CaptureRun = (Arc<crate::capture::Capture>, String, Option<Arc<Uploads>>);
+struct CaptureRun {
+    capture: Arc<crate::capture::Capture>,
+    session_id: String,
+    uploads: Option<Arc<Uploads>>,
+    /// An iPhone's: its proxy port handed to this capture until the session ends.
+    phone: Option<crate::ios_listener::PhoneCapture>,
+}
+
+impl CaptureRun {
+    /// The session has ended: let an iPhone go, then keep the HAR.
+    async fn finish(self, udid: &str) {
+        if let Some(phone) = self.phone {
+            phone.finish().await;
+        }
+        if let Some(uploads) = self.uploads {
+            upload_har(&uploads, udid, &self.session_id, &self.capture).await;
+        }
+    }
+}
 
 /// The session's HAR as a `network_capture` artifact (ADR-0034); never fails the session's end.
 async fn upload_har(
@@ -345,8 +366,8 @@ impl Sessions {
                     if let Some(net) = running.net {
                         net.stop().await;
                     }
-                    if let Some((capture, session_id, Some(uploads))) = running.capture {
-                        upload_har(&uploads, &device, &session_id, &capture).await;
+                    if let Some(capture) = running.capture {
+                        capture.finish(&device).await;
                     }
                     drop(finished);
                 }
@@ -396,6 +417,11 @@ pub struct Automation {
     capture: Option<(Arc<crate::capture::CaptureCa>, Arc<rustls::ClientConfig>)>,
     /// The Node's lease book; None (tests) checks no lease.
     book: Option<Arc<Mutex<crate::leases::LeaseBook>>>,
+    /// iPhones' per-phone proxies and their setup record; None refuses capturing iOS sessions.
+    ios_capture: Option<(
+        Arc<crate::ios_listener::PhoneProxies>,
+        Arc<Mutex<crate::ios_proxy::Registry>>,
+    )>,
 }
 
 /// A start's place in `Sessions::pending`, given up when the start returns.
@@ -530,7 +556,35 @@ impl Automation {
             evidence: None,
             capture: None,
             book: None,
+            ios_capture: None,
         }
+    }
+
+    /// Capture iPhones through their per-phone proxies (`ios_listener`).
+    pub fn with_ios_capture(
+        mut self,
+        proxies: Arc<crate::ios_listener::PhoneProxies>,
+        registry: Arc<Mutex<crate::ios_proxy::Registry>>,
+    ) -> Self {
+        self.ios_capture = Some((proxies, registry));
+        self
+    }
+
+    /// The phone's proxies, when `udid` is a real iPhone set up against this Node's capture CA.
+    fn ios_proxies_for(
+        &self,
+        udid: &str,
+        ca: &crate::capture::CaptureCa,
+    ) -> Option<Arc<crate::ios_listener::PhoneProxies>> {
+        if crate::simulator::is_simulator(udid) {
+            return None;
+        }
+        let (proxies, registry) = self.ios_capture.as_ref()?;
+        let set_up = registry
+            .lock()
+            .unwrap()
+            .is_set_up(udid, &crate::ios_proxy::ca_sha256(ca));
+        set_up.then(|| proxies.clone())
     }
 
     /// Capture the traffic of sessions that ask for it (ADR-0034).
@@ -550,7 +604,7 @@ impl Automation {
             .live
             .values()
             .find(|r| r.device == udid)
-            .and_then(|r| r.capture.as_ref().map(|(c, _, _)| c.clone()))
+            .and_then(|r| r.capture.as_ref().map(|run| run.capture.clone()))
     }
 
     /// Keep failure screenshots and device logs of the sessions the Hub names.
@@ -704,13 +758,6 @@ impl Automation {
             Ok(c) => c,
             Err(e) => return CommandResult::error(id, "invalid_params", format!("{e:#}")),
         };
-        if capture.is_some() && ios {
-            return CommandResult::error(
-                id,
-                "unsupported",
-                "network capture is not available on iOS (ADR-0034)",
-            );
-        }
         let session_id = command
             .params
             .get("session_id")
@@ -1028,12 +1075,32 @@ impl Automation {
                     .capture
                     .clone()
                     .ok_or_else(|| anyhow!("this Node does not capture network traffic"))?;
-                if self.network.is_none() {
+                // An iPhone's Wi-Fi proxy already points at its own port here; an Android phone
+                // is pointed at the session's listener through adb.
+                let proxies = if ios {
+                    Some(
+                        self.ios_proxies_for(udid, &ca)
+                            .ok_or_else(|| anyhow!(IOS_NOT_SET_UP))?,
+                    )
+                } else if self.network.is_none() {
                     bail!("this Node cannot point a phone at its capture proxy");
-                }
+                } else {
+                    None
+                };
                 let capture = crate::capture::Capture::new(&session_id, config, ca, client)?;
+                // Before WebDriverAgent and Appium, so the app's first requests are the session's.
+                // Every way out of this start drops it, which lets the phone go.
+                let phone = match proxies {
+                    Some(proxies) => Some(proxies.capture(udid, capture.clone())?),
+                    None => None,
+                };
                 let uploads = self.evidence.as_ref().map(|e| e.uploads.clone());
-                Some((capture, session_id, uploads))
+                Some(CaptureRun {
+                    capture,
+                    session_id,
+                    uploads,
+                    phone,
+                })
             }
         };
         // Every Android session starts from a phone pointed at nothing the Node left behind, so a
@@ -1059,8 +1126,8 @@ impl Automation {
         // Every app that trusts the store is now decrypted: keep the phone's own Google and
         // Android services out unless the session named its hosts. Also when a failed install's
         // mount could not be verified gone.
-        if let (Some(install), Some((capture, _, _))) = (&ca, &capture) {
-            capture.set_system_trust(install.system_trust);
+        if let (Some(install), Some(run)) = (&ca, &capture) {
+            run.capture.set_system_trust(install.system_trust);
         }
         let ca = ca.map(|install| install.answer);
         let port = free_port().await?;
@@ -1179,8 +1246,9 @@ impl Automation {
             }
             return Err(NotAdmitted::Stopped.into());
         }
-        let server = capture.as_ref().map(|(c, _, _)| {
-            let c = c.clone();
+        // An iPhone's capture is served by its own port, already attached.
+        let server = capture.as_ref().filter(|_| !ios).map(|run| {
+            let c = run.capture.clone();
             Box::new(move |listener, dialer| c.serve(listener, dialer)) as net_tunnel::ProxyServer
         });
         let net = match (net, server) {
@@ -1855,6 +1923,167 @@ mod tests {
             .await
             .unwrap_err();
         assert!(format!("{error:#}").contains("XENON_APPIUM"), "{error:#}");
+    }
+
+    /// An Automation that captures, with a per-phone proxy for `udid`, set up against this CA
+    /// when `set_up`.
+    fn ios_capturing(
+        udid: &str,
+        set_up: bool,
+    ) -> (
+        Arc<Automation>,
+        Arc<crate::ios_listener::PhoneProxies>,
+        tempfile::TempDir,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let ca = crate::capture::CaptureCa::load_or_create(&dir.path().join("node.json")).unwrap();
+        let port = crate::ios_listener::test_ports(1);
+        let mut registry =
+            crate::ios_proxy::Registry::load(&dir.path().join("node.ios-proxy.json"))
+                .unwrap()
+                .with_ports(port..=port);
+        if set_up {
+            registry.reset(udid, &crate::ios_proxy::ca_sha256(&ca));
+            registry.pac_served(udid, "127.0.0.1".parse().unwrap(), chrono::Utc::now());
+        } else {
+            registry.port_for(udid).unwrap();
+        }
+        let registry = Arc::new(Mutex::new(registry));
+        let config = Arc::new(crate::ios_proxy::IosProxyConfig {
+            bind: "127.0.0.1".parse().unwrap(),
+            allow: vec!["127.0.0.0/8".parse().unwrap()],
+            ports: port..=port,
+            pac_port: 0,
+            allow_private: false,
+        });
+        let proxies = crate::ios_listener::PhoneProxies::start(config, registry.clone());
+        let automation = Automation::new(
+            "/nonexistent/appium".into(),
+            Vec::new(),
+            None,
+            "ws://hub/ws/nodes",
+            crate::tls::HubTls::plain(),
+        )
+        .with_capture(ca, crate::capture::client_config(&[]).unwrap())
+        .with_ios_capture(proxies.clone(), registry);
+        automation.set_identity("node", "secret");
+        (Arc::new(automation), proxies, dir)
+    }
+
+    fn ios_capture_start(udid: &str) -> Command {
+        Command {
+            command_id: "c1".into(),
+            command_type: xenon_proto::CommandType::AutomationStart,
+            device_udid: udid.into(),
+            fencing_token: "0".into(),
+            deadline: "2099-01-01T00:00:00Z".into(),
+            params: object(json!({
+                "tunnel_id": "t1",
+                "platform": "ios",
+                "session_id": "s-1",
+                "capture": {},
+            })),
+        }
+    }
+
+    /// A capturing iOS session never starts uncaptured: a phone that has not fetched its PAC
+    /// file against this CA, a simulator, or a Node without per-phone proxies is refused before
+    /// anything starts.
+    #[tokio::test]
+    async fn an_ios_capture_on_a_phone_not_set_up_is_refused() {
+        let udid = "00008150-NOTSETUP";
+        let (automation, _proxies, _dir) = ios_capturing(udid, false);
+        let result = automation.clone().start(&ios_capture_start(udid)).await;
+        let error = result.error.expect("refused");
+        assert!(error.message.contains(IOS_NOT_SET_UP), "{}", error.message);
+        assert_eq!(
+            IOS_NOT_SET_UP,
+            "this iPhone is not set up for network capture"
+        );
+
+        let simulator = "SIM-CAPTURE-REFUSED";
+        crate::simulator::mark_for_test(simulator);
+        let (automation, _proxies, _dir) = ios_capturing(simulator, true);
+        let error = automation
+            .clone()
+            .start(&ios_capture_start(simulator))
+            .await
+            .error
+            .expect("refused");
+        assert!(error.message.contains(IOS_NOT_SET_UP), "{}", error.message);
+
+        // Capturing, but no per-phone proxies on this Node (XENON_IOS_CAPTURE_BIND unset).
+        let dir = tempfile::tempdir().unwrap();
+        let ca = crate::capture::CaptureCa::load_or_create(&dir.path().join("node.json")).unwrap();
+        let automation = Automation::new(
+            "/nonexistent/appium".into(),
+            Vec::new(),
+            None,
+            "ws://hub/ws/nodes",
+            crate::tls::HubTls::plain(),
+        )
+        .with_capture(ca, crate::capture::client_config(&[]).unwrap());
+        automation.set_identity("node", "secret");
+        let error = Arc::new(automation)
+            .start(&ios_capture_start(udid))
+            .await
+            .error
+            .expect("refused");
+        assert!(error.message.contains(IOS_NOT_SET_UP), "{}", error.message);
+    }
+
+    /// A set-up phone is attached before WebDriverAgent starts, and a start that then fails
+    /// leaves it attached to nothing.
+    #[tokio::test]
+    async fn a_set_up_iphone_is_captured_from_before_webdriveragent_and_released_on_failure() {
+        let udid = "00008150-SETUP";
+        let (automation, proxies, _dir) = ios_capturing(udid, true);
+        let dir = tempfile::tempdir().unwrap();
+        let ca = crate::capture::CaptureCa::load_or_create(&dir.path().join("n.json")).unwrap();
+        let other = || {
+            let config = crate::capture::parse_config(&object(json!({ "capture": {} })))
+                .unwrap()
+                .unwrap();
+            crate::capture::Capture::new(
+                "other",
+                config,
+                ca.clone(),
+                crate::capture::client_config(&[]).unwrap(),
+            )
+            .unwrap()
+        };
+        // The attach comes before WebDriverAgent: a phone held by another capture fails there.
+        let held = proxies.attach(udid, other()).unwrap();
+        let error = automation
+            .clone()
+            .start(&ios_capture_start(udid))
+            .await
+            .error
+            .expect("refused");
+        assert!(
+            error.message.contains("already captured"),
+            "{}",
+            error.message
+        );
+        drop(held);
+
+        let error = automation
+            .clone()
+            .start(&ios_capture_start(udid))
+            .await
+            .error
+            .expect("no WebDriverAgent here");
+        // Past the capture: it failed for want of WebDriverAgent.
+        assert!(
+            error.message.contains("XENON_IOS_WDA_XCTESTRUN"),
+            "{}",
+            error.message
+        );
+        drop(
+            proxies
+                .attach(udid, other())
+                .expect("the failed start let the phone go"),
+        );
     }
 
     /// docs/adr/0040: the span of an automation.start joins the Hub's create span named in its

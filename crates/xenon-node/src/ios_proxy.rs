@@ -468,6 +468,42 @@ pub fn own_addresses() -> std::io::Result<Vec<IpAddr>> {
     }
 }
 
+/// The name phones reach this machine by: its Bonjour name, `<LocalHostName>.local` (macOS
+/// `scutil --get LocalHostName`), else its host name. A DHCP address would change under a phone
+/// whose Wi-Fi proxy is set once.
+pub fn proxy_host() -> Option<String> {
+    let run = |program: &str, args: &[&str]| {
+        std::process::Command::new(program)
+            .args(args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    };
+    let local = if cfg!(target_os = "macos") {
+        run("scutil", &["--get", "LocalHostName"])
+    } else {
+        None
+    };
+    proxy_host_from(local.as_deref(), run("hostname", &[]).as_deref())
+}
+
+/// `<local>.local`; else the host name, with `.local` added to a bare one (a dotted name is left
+/// for DNS to resolve).
+pub fn proxy_host_from(local_host_name: Option<&str>, hostname: Option<&str>) -> Option<String> {
+    if let Some(local) = local_host_name.map(str::trim).filter(|n| !n.is_empty()) {
+        return Some(format!("{local}.local"));
+    }
+    let name = hostname.map(str::trim)?.trim_end_matches('.');
+    if name.is_empty() {
+        None
+    } else if name.contains('.') {
+        Some(name.to_string())
+    } else {
+        Some(format!("{name}.local"))
+    }
+}
+
 // ── PAC server ──────────────────────────────────────────────────────────────────────────────────
 
 const PAC_READ_LIMIT: usize = 8 * 1024;
@@ -576,6 +612,29 @@ fn pac_reply(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_proxy_host_is_the_bonjour_name_else_the_host_name() {
+        let host = proxy_host_from;
+        assert_eq!(
+            host(Some("Lab-Mac\n"), Some("x")).as_deref(),
+            Some("Lab-Mac.local")
+        );
+        assert_eq!(
+            host(Some(" "), Some("lab-mac\n")).as_deref(),
+            Some("lab-mac.local")
+        );
+        assert_eq!(
+            host(None, Some("Lab-Mac.local")).as_deref(),
+            Some("Lab-Mac.local")
+        );
+        assert_eq!(
+            host(None, Some("node1.lab.example.")).as_deref(),
+            Some("node1.lab.example")
+        );
+        assert_eq!(host(None, Some("")), None);
+        assert_eq!(host(None, None), None);
+    }
     use std::collections::HashMap;
     use std::net::SocketAddr;
     use std::sync::{Arc, Mutex};

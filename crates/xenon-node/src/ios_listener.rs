@@ -198,6 +198,85 @@ impl PhoneProxies {
     }
 }
 
+/// iPhone capture on this Node: the phones' record (phones gone 30 days forgotten, and saved),
+/// a listener per phone, and the PAC server naming `proxy_host`.
+pub fn serve(
+    config: IosProxyConfig,
+    state_path: &std::path::Path,
+    proxy_host: String,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<Served> {
+    let mut registry =
+        Registry::load(&Registry::path_for(state_path))?.with_ports(config.ports.clone());
+    registry.prune(now);
+    if let Err(e) = registry.save() {
+        // A pruned phone not saved comes back at the next start, and is pruned again then.
+        tracing::warn!("iOS capture: cannot save the phone record: {e:#}");
+    }
+    let registry = Arc::new(Mutex::new(registry));
+    let config = Arc::new(config);
+    let proxies = PhoneProxies::start(config.clone(), registry.clone());
+    let pac = crate::ios_proxy::serve_pac(config, registry.clone(), proxy_host);
+    Ok(Served {
+        proxies,
+        registry,
+        pac,
+    })
+}
+
+/// What `serve` started.
+pub struct Served {
+    pub proxies: Arc<PhoneProxies>,
+    pub registry: Arc<Mutex<Registry>>,
+    /// The PAC server's task.
+    pub pac: JoinHandle<()>,
+}
+
+/// How long a session's end waits, once its capture is closed, for what the capture was serving
+/// to wind down: `close` only signals, and an exchange cut mid-answer records itself as its tasks
+/// drop. Bounded, since a session's end (and the cleanup after it) waits on this.
+const SETTLE: Duration = Duration::from_millis(200);
+
+/// A session's capture of one phone, from before Appium starts to the session's end. Dropped
+/// without `finish` (a failed start), it still lets the phone go.
+pub struct PhoneCapture {
+    guard: AttachGuard,
+    proxies: Arc<PhoneProxies>,
+    udid: String,
+    /// The phone's admitted connections when the capture attached.
+    seen_before: u64,
+}
+
+impl PhoneProxies {
+    /// Attach `capture` to the phone for a session (binding its port if need be).
+    pub fn capture(self: &Arc<Self>, udid: &str, capture: Arc<Capture>) -> Result<PhoneCapture> {
+        self.ensure(udid)?;
+        let seen_before = self.connections_seen(udid);
+        let guard = self.attach(udid, capture.clone())?;
+        capture.note_opened_before();
+        Ok(PhoneCapture {
+            guard,
+            proxies: self.clone(),
+            udid: udid.to_string(),
+            seen_before,
+        })
+    }
+}
+
+impl PhoneCapture {
+    /// End the session's capture: the phone goes back to idle and the HAR is ready to read.
+    pub async fn finish(self) {
+        // Counted while still attached: a connection after the detach is idle, not the session's.
+        let seen = self.proxies.connections_seen(&self.udid);
+        let capture = self.guard.capture.clone();
+        drop(self.guard);
+        tokio::time::sleep(SETTLE).await;
+        if seen == self.seen_before {
+            capture.warn_no_traffic();
+        }
+    }
+}
+
 impl Drop for PhoneProxies {
     fn drop(&mut self) {
         for phone in self.phones.lock().unwrap().values() {
@@ -368,6 +447,21 @@ async fn idle_connect(
     Response::new(empty())
 }
 
+/// `n` consecutive ports free now, below every OS's ephemeral range and never handed out twice
+/// in this process: a port taken from the ephemeral range (or the one after it) is soon given to
+/// another test's socket, which then reaches this test's phone.
+#[cfg(test)]
+pub(crate) fn test_ports(n: u16) -> u16 {
+    static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+    let base = 20_000 + (std::process::id() % 400) as u16 * 20;
+    loop {
+        let p = base + NEXT.fetch_add(n, Ordering::SeqCst) % 4_000;
+        if (p..p + n).all(|q| std::net::TcpListener::bind(("127.0.0.1", q)).is_ok()) {
+            return p;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -396,13 +490,9 @@ mod tests {
         })
     }
 
-    /// A free port now; the registry's range is that one port, so the listener takes it.
+    /// A free port; the registry's range is that one port, so the listener takes it.
     fn free_port() -> u16 {
-        std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port()
+        test_ports(1)
     }
 
     /// A registry in a temp dir with `UDID` on a free port, its PAC fetched from `pac_addr`.
@@ -950,12 +1040,7 @@ mod tests {
 
     /// Two consecutive free ports, for a range that holds two phones.
     fn two_free_ports() -> u16 {
-        loop {
-            let p = free_port();
-            if p < u16::MAX && std::net::TcpListener::bind(("127.0.0.1", p + 1)).is_ok() {
-                return p;
-            }
-        }
+        test_ports(2)
     }
 
     #[tokio::test]
@@ -983,6 +1068,161 @@ mod tests {
         // The new port is on record, so it survives a restart.
         let saved = Registry::load(&path).unwrap();
         assert_eq!(saved.phone(new).map(|p| p.port), Some(first + 1));
+    }
+
+    #[tokio::test]
+    async fn two_phones_capture_into_their_own_sessions() {
+        let (up, dials) = http_upstream().await;
+        let dir = tempfile::tempdir().unwrap();
+        let first = two_free_ports();
+        let other = "00008150-0000SECONDPHONE";
+        let mut r = Registry::load(&dir.path().join("node.ios-proxy.json"))
+            .unwrap()
+            .with_ports(first..=first + 1);
+        assert_eq!(r.port_for(UDID).unwrap(), first);
+        assert_eq!(r.port_for(other).unwrap(), first + 1);
+        // Both phones on this machine's loopback, as two phones behind one address would be.
+        r.pac_served(UDID, LOOPBACK, chrono::Utc::now());
+        r.pac_served(other, LOOPBACK, chrono::Utc::now());
+        let proxies = unguarded(config("127.0.0.0/8"), Arc::new(Mutex::new(r)));
+        let (a, b) = (capture().await, capture().await);
+        let _a = proxies.attach(UDID, a.clone()).unwrap();
+        let _b = proxies.attach(other, b.clone()).unwrap();
+        let url_a = format!("http://localhost:{up}/a");
+        let url_b = format!("http://localhost:{up}/b");
+        assert!(ask(first, &get_head(&url_a))
+            .await
+            .0
+            .starts_with("HTTP/1.1 200"));
+        assert!(ask(first + 1, &get_head(&url_b))
+            .await
+            .0
+            .starts_with("HTTP/1.1 200"));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let urls = |c: &Capture| c.entries().into_iter().map(|e| e.url).collect::<Vec<_>>();
+        assert_eq!(urls(&a), vec![url_a]);
+        assert_eq!(urls(&b), vec![url_b]);
+        assert_eq!(dials.count(), 2);
+        assert_eq!(proxies.connections_seen(UDID), 1);
+        assert_eq!(proxies.connections_seen(other), 1);
+    }
+
+    /// A Node restarted mid-session finds its phones idle: nothing in the saved record attaches a
+    /// capture, so their traffic passes through and no session sees it.
+    #[tokio::test]
+    async fn restart_comes_back_idle() {
+        let (up, dials) = http_upstream().await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.ios-proxy.json");
+        let port = free_port();
+        {
+            let mut r = Registry::load(&path).unwrap().with_ports(port..=port);
+            r.port_for(UDID).unwrap();
+            r.pac_served(UDID, LOOPBACK, chrono::Utc::now());
+            r.save().unwrap();
+        }
+        let saved = Registry::load(&path).unwrap().with_ports(port..=port);
+        let proxies = unguarded(config("127.0.0.0/8"), Arc::new(Mutex::new(saved)));
+        let (head, _) = ask(port, &get_head(&format!("http://localhost:{up}/after"))).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        assert_eq!(dials.count(), 1);
+        assert_eq!(proxies.connections_seen(UDID), 1);
+        // Nothing was attached: a session's capture can take the phone.
+        drop(proxies.attach(UDID, capture().await).unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_phone_capture_records_its_session_and_says_what_it_left_out() {
+        let (up, _dials) = http_upstream().await;
+        let (registry, port, _dir) = registry(Some(LOOPBACK));
+        let proxies = unguarded(config("127.0.0.0/8"), registry);
+        // The phone was busy before the session: that does not count as the session's traffic.
+        let (head, _) = ask(port, &get_head(&format!("http://localhost:{up}/before"))).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        let capture = capture().await;
+        let run = proxies.capture(UDID, capture.clone()).unwrap();
+        let url = format!("http://localhost:{up}/during");
+        let (head, _) = ask(port, &get_head(&url)).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        run.finish().await;
+        assert!(capture.is_closed());
+        let har = capture.har();
+        assert_eq!(har["log"]["entries"].as_array().unwrap().len(), 1);
+        assert_eq!(har["log"]["entries"][0]["request"]["url"], url);
+        assert_eq!(har["log"]["comment"], crate::capture::OPENED_BEFORE);
+        // Detached: the phone's next request is nobody's.
+        let (head, _) = ask(port, &get_head(&format!("http://localhost:{up}/after"))).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(capture.entries().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_phone_capture_nothing_reached_warns_in_its_har() {
+        let (up, _dials) = http_upstream().await;
+        let (registry, port, _dir) = registry(Some(LOOPBACK));
+        let proxies = unguarded(config("127.0.0.0/8"), registry);
+        let (head, _) = ask(port, &get_head(&format!("http://localhost:{up}/before"))).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        let capture = capture().await;
+        proxies
+            .capture(UDID, capture.clone())
+            .unwrap()
+            .finish()
+            .await;
+        assert_eq!(
+            capture.har()["log"]["comment"],
+            format!(
+                "{} {}",
+                crate::capture::NO_TRAFFIC,
+                crate::capture::OPENED_BEFORE
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn serving_forgets_phones_gone_a_month_and_binds_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("node.json");
+        let first = two_free_ports();
+        let now = chrono::Utc::now();
+        let gone = "00008150-0000GONEPHONE";
+        {
+            let mut r = Registry::load(&Registry::path_for(&state))
+                .unwrap()
+                .with_ports(first..=first + 1);
+            r.port_for(UDID).unwrap();
+            r.port_for(gone).unwrap();
+            r.pac_served(UDID, LOOPBACK, now);
+            r.pac_served(gone, LOOPBACK, now - chrono::Duration::days(40));
+            r.save().unwrap();
+        }
+        let pac_port = test_ports(1);
+        let mut config = (*config("127.0.0.0/8")).clone();
+        config.ports = first..=first + 1;
+        config.pac_port = pac_port;
+        let Served {
+            proxies,
+            registry,
+            pac,
+        } = serve(config, &state, "lab.local".into(), now).unwrap();
+        assert_eq!(registry.lock().unwrap().udids(), vec![UDID.to_string()]);
+        let saved = Registry::load(&Registry::path_for(&state)).unwrap();
+        assert_eq!(saved.udids(), vec![UDID.to_string()]);
+        TcpStream::connect(("127.0.0.1", first))
+            .await
+            .expect("the phone's port is listening");
+        let mut answered = false;
+        for _ in 0..50 {
+            if TcpStream::connect(("127.0.0.1", pac_port)).await.is_ok() {
+                answered = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(answered, "the PAC server is not listening");
+        pac.abort();
+        drop(proxies);
     }
 
     #[tokio::test]
