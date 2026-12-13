@@ -750,7 +750,7 @@ export interface LogRecord {
 }
 
 /**
- * The result of a successful automation.start (in CommandResult.result). capture is present only when the start carried capture (docs/adr/0034, XEN-136): ca says whether the Node put its capture CA in the device's system trust store before Appium started (an Android emulator below Android 14 with root reachable without restarting adbd: adbd already root, or su), and reason, when not, is one of real_device, android_14_or_later, no_root, install_failed. The capture runs either way. Absent from older Nodes, which a Hub reads as not installed.
+ * The result of a successful automation.start (in CommandResult.result). capture is present only when the start carried capture (docs/adr/0034, XEN-136): ca says whether the Node put its capture CA in the device's system trust store before Appium started (an Android emulator below Android 14 with root reachable without restarting adbd: adbd already root, or su), and reason, when not, is one of real_device, android_14_or_later, no_root, install_failed, user_ca (a real Android phone set up with xenon-node android-capture-setup for this CA; only apps that trust user CAs are read). The capture runs either way. Absent from older Nodes, which a Hub reads as not installed.
  */
 export interface AutomationStartResult {
   tunnel_id: string;
@@ -788,7 +788,7 @@ export interface StartNetworkAnswer {
 }
 export interface CaptureStartAnswer {
   ca: 'installed' | 'not_installed';
-  reason?: 'real_device' | 'android_14_or_later' | 'no_root' | 'install_failed';
+  reason?: 'real_device' | 'android_14_or_later' | 'no_root' | 'install_failed' | 'user_ca';
   [k: string]: unknown;
 }
 /**
@@ -2474,7 +2474,7 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
     },
     "AutomationStartResult": {
       "title": "AutomationStartResult",
-      "description": "The result of a successful automation.start (in CommandResult.result). capture is present only when the start carried capture (docs/adr/0034, XEN-136): ca says whether the Node put its capture CA in the device's system trust store before Appium started (an Android emulator below Android 14 with root reachable without restarting adbd: adbd already root, or su), and reason, when not, is one of real_device, android_14_or_later, no_root, install_failed. The capture runs either way. Absent from older Nodes, which a Hub reads as not installed.",
+      "description": "The result of a successful automation.start (in CommandResult.result). capture is present only when the start carried capture (docs/adr/0034, XEN-136): ca says whether the Node put its capture CA in the device's system trust store before Appium started (an Android emulator below Android 14 with root reachable without restarting adbd: adbd already root, or su), and reason, when not, is one of real_device, android_14_or_later, no_root, install_failed, user_ca (a real Android phone set up with xenon-node android-capture-setup for this CA; only apps that trust user CAs are read). The capture runs either way. Absent from older Nodes, which a Hub reads as not installed.",
       "type": "object",
       "required": [
         "tunnel_id",
@@ -2585,7 +2585,8 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
                 "real_device",
                 "android_14_or_later",
                 "no_root",
-                "install_failed"
+                "install_failed",
+                "user_ca"
               ]
             }
           }

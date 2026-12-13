@@ -1086,6 +1086,23 @@
   },
   {
     "protocol_version": 1,
+    "seq": 75,
+    "type": "command.result",
+    "payload": {
+      "command_id": "cmd-automation-capture-user-ca",
+      "status": "ok",
+      "result": {
+        "tunnel_id": "tun-7c2a",
+        "appium_port": 4801,
+        "capture": {
+          "ca": "not_installed",
+          "reason": "user_ca"
+        }
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
     "seq": 69,
     "type": "command.result",
     "payload": {

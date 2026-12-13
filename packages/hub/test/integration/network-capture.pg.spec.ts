@@ -157,6 +157,10 @@ const PEM =
     node.automationStartExtra = { capture: { ca: 'not_installed', reason: 'no_root' } };
     const second = await open({ 'xe:interceptor': true }).expect(200);
     await quit(second.body.value.sessionId).expect(200);
+    // A real Android phone set up once with xenon-node android-capture-setup.
+    node.automationStartExtra = { capture: { ca: 'not_installed', reason: 'user_ca' } };
+    const userCa = await open({ 'xe:interceptor': true }).expect(200);
+    await quit(userCa.body.value.sessionId).expect(200);
     // A malformed answer is never read as installed.
     node.automationStartExtra = { capture: { ca: 'yes' } };
     const third = await open({ 'xe:interceptor': true }).expect(200);
@@ -168,6 +172,7 @@ const PEM =
     ).to.deep.equal([
       [true, undefined],
       [false, 'no_root'],
+      [false, 'user_ca'],
       [false, undefined],
     ]);
   });

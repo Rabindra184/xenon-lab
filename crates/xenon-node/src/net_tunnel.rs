@@ -744,6 +744,8 @@ pub struct Network {
     records: tokio::sync::Mutex<Records>,
     /// [`CA_INSTALL_BUDGET`] and [`CA_TAKE_DOWN_BUDGET`]; shorter in tests.
     ca_budgets: (Duration, Duration),
+    /// `<state>.android-capture.json`: the real phones set up for the capture CA.
+    user_ca_path: Option<PathBuf>,
 }
 
 /// One session's tunnel: its listeners and relay, ended by [`NetSession::stop`].
@@ -778,6 +780,36 @@ impl Network {
             device_port,
             records: tokio::sync::Mutex::new(records),
             ca_budgets: (CA_INSTALL_BUDGET, CA_TAKE_DOWN_BUDGET),
+            user_ca_path: None,
+        }
+    }
+
+    /// Read the real phones set up for the capture CA from `path` (`crate::android_capture`), so
+    /// a capture on one says so instead of `real_device`.
+    pub fn with_user_ca_records(mut self, path: PathBuf) -> Self {
+        self.user_ca_path = Some(path);
+        self
+    }
+
+    /// Why the CA is not in a real phone's system store: set up for this CA's user store, or not.
+    fn real_device_reason(
+        &self,
+        serial: &str,
+        ca: &crate::capture::CaptureCa,
+    ) -> crate::emulator_ca::NotInstalled {
+        use crate::emulator_ca::NotInstalled;
+        let Some(path) = &self.user_ca_path else {
+            return NotInstalled::RealDevice;
+        };
+        let sha = crate::android_capture::ca_sha256(ca.cert_der());
+        match crate::android_capture::is_set_up(path, serial, &sha) {
+            Ok(true) => NotInstalled::UserCa,
+            Ok(false) => NotInstalled::RealDevice,
+            Err(e) => {
+                // A capture never fails on this: it only words the answer.
+                warn!(device = serial, error = %e, "could not read which phones are set up for the capture CA");
+                NotInstalled::RealDevice
+            }
         }
     }
 
@@ -978,6 +1010,9 @@ impl Network {
                 }
             }
             // Refused before anything was changed.
+            Ok(Err(Err(NotInstalled::RealDevice))) => {
+                return not_installed(self.real_device_reason(serial, ca))
+            }
             Ok(Err(Err(why))) => return not_installed(why),
             Ok(Err(Ok(e))) => e,
             Err(_) => anyhow!("the install took longer than {install_budget:?}"),
@@ -1350,25 +1385,41 @@ mod tests {
         use crate::emulator_ca::tests::{FakeAdb, Install};
         let dir = tempfile::tempdir().unwrap();
         let ca = capture_ca(dir.path());
-        for (fake, serial, reason) in [
+        let this_ca = crate::android_capture::ca_sha256(ca.cert_der());
+        for (fake, serial, set_up_for, reason) in [
             (
                 FakeAdb::new(33, true, false, Install::Ok),
                 "381103b720057ece",
+                None,
                 "real_device",
+            ),
+            (
+                FakeAdb::new(33, true, false, Install::Ok),
+                "381103b720057ece",
+                Some(this_ca.as_str()),
+                "user_ca",
             ),
             (
                 FakeAdb::new(34, true, false, Install::Ok),
                 "emulator-5554",
+                None,
                 "android_14_or_later",
             ),
             (
                 FakeAdb::new(33, false, false, Install::Ok),
                 "emulator-5554",
+                None,
                 "no_root",
             ),
         ] {
             let path = fake.dir.path().join("node.net.json");
-            let network = Network::new(fake.adb(), path.clone(), DEFAULT_DEVICE_PROXY_PORT);
+            let set_up = fake.dir.path().join("node.android-capture.json");
+            if let Some(sha) = set_up_for {
+                crate::android_capture::record(&set_up, serial, sha, std::time::SystemTime::now())
+                    .unwrap();
+            }
+            let network = Network::new(fake.adb(), path.clone(), DEFAULT_DEVICE_PROXY_PORT)
+                .with_user_ca_records(set_up);
             let answer = network.install_ca(serial, &ca).await.answer;
             assert_eq!(
                 answer.reason.map(|r| serde_json::to_value(r).unwrap()),
@@ -1382,6 +1433,56 @@ mod tests {
             }
             assert_eq!(fake.calls(), "", "a real phone is never asked anything");
         }
+    }
+
+    #[tokio::test]
+    async fn a_phone_set_up_for_another_ca_is_a_real_device() {
+        use crate::emulator_ca::tests::{FakeAdb, Install};
+        let dir = tempfile::tempdir().unwrap();
+        let ca = capture_ca(dir.path());
+        let fake = FakeAdb::new(33, true, false, Install::Ok);
+        let set_up = fake.dir.path().join("node.android-capture.json");
+        crate::android_capture::record(
+            &set_up,
+            "381103b720057ece",
+            "00",
+            std::time::SystemTime::now(),
+        )
+        .unwrap();
+        let network = Network::new(
+            fake.adb(),
+            fake.dir.path().join("node.net.json"),
+            DEFAULT_DEVICE_PROXY_PORT,
+        )
+        .with_user_ca_records(set_up);
+        let answer = network.install_ca("381103b720057ece", &ca).await.answer;
+        assert_eq!(
+            answer.reason,
+            Some(xenon_proto::CaptureCaReason::RealDevice)
+        );
+        assert_eq!(fake.calls(), "", "a real phone is never asked anything");
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_record_is_a_real_device() {
+        use crate::emulator_ca::tests::{FakeAdb, Install};
+        let dir = tempfile::tempdir().unwrap();
+        let ca = capture_ca(dir.path());
+        let fake = FakeAdb::new(33, true, false, Install::Ok);
+        let set_up = fake.dir.path().join("node.android-capture.json");
+        std::fs::write(&set_up, "{").unwrap();
+        let network = Network::new(
+            fake.adb(),
+            fake.dir.path().join("node.net.json"),
+            DEFAULT_DEVICE_PROXY_PORT,
+        )
+        .with_user_ca_records(set_up);
+        let answer = network.install_ca("381103b720057ece", &ca).await.answer;
+        assert_eq!(
+            answer.reason,
+            Some(xenon_proto::CaptureCaReason::RealDevice)
+        );
+        assert_eq!(fake.calls(), "", "a real phone is never asked anything");
     }
 
     #[tokio::test]
