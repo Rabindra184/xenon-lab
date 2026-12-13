@@ -213,7 +213,8 @@ it to the phone, since anyone on the phones' network with it could take the phon
 the phone up again makes a new one. On the phone:
 
 1. Join the Wi-Fi network the Mac mini is on (the PAC URL uses its Bonjour `.local` name).
-2. Settings > Wi-Fi > (i) > Configure Proxy > Automatic, with the printed PAC URL.
+2. Settings > Wi-Fi > (i) > Configure Proxy > Automatic, with the printed PAC URL. Tap Save and
+   check the network's page then reads Configure Proxy: Automatic (leaving without Save keeps Off).
 3. Install the profile (AirDrop it to the phone, then Settings > General > VPN & Device
    Management) and turn on full trust for it in Settings > General > About > Certificate Trust
    Settings.

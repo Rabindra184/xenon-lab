@@ -785,6 +785,7 @@ On the phone, once:
   1. Join a Wi-Fi network from which this Mac ({proxy_host}) is reachable.
   2. Settings > Wi-Fi > (i) next to that network > Configure Proxy > Automatic, URL:
      {pac}
+     Tap Save, then check the network's page reads Configure Proxy: Automatic.
   3. Install the CA profile (AirDrop or mail it to the phone, then Settings > General >
      VPN & Device Management), then turn on full trust for \"Xenon capture CA\" in
      Settings > General > About > Certificate Trust Settings.
