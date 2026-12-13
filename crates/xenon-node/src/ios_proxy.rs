@@ -1679,7 +1679,10 @@ console.log(JSON.stringify(hosts.map((h) => f('http://x/', h))));
         assert!(reply.contains("application/x-ns-proxy-autoconfig"));
         assert!(reply.contains("PROXY mac.local:19100; DIRECT"));
         // The Node's own address, which its proxy refuses, is reached directly.
-        assert!(reply.contains("host === \"127.0.0.1\") return \"DIRECT\""), "{reply}");
+        assert!(
+            reply.contains("host === \"127.0.0.1\") return \"DIRECT\""),
+            "{reply}"
+        );
         let guard = registry.lock().unwrap();
         let phone = guard.phone("UDID1").unwrap();
         assert!(phone.pac_seen_at.is_some());
