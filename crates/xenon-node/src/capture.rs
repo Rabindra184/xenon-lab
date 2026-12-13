@@ -41,6 +41,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 /// Listed in `supported_commands`, and a device capability, by a Node that captures.
@@ -86,7 +87,7 @@ pub struct CaptureConfig {
     pub mocks: Vec<Value>,
     /// Let upstreams reach private addresses: the lab's own servers for a captured iPhone
     /// (ios_proxy), and the test servers on loopback in tests. The machine's own addresses stay
-    /// refused where the caller asks (`Upstream::Direct::refuse_own`).
+    /// refused where the caller asks (`OwnGuard`).
     pub allow_private: bool,
 }
 
@@ -730,20 +731,25 @@ impl<T: AsyncRead + AsyncWrite + Send + Unpin> Io for T {}
 /// private-network tunnel.
 #[derive(Clone)]
 pub enum Upstream {
-    Direct {
-        allow_private: bool,
-        /// Refuse this machine's own addresses too (iPhone capture); re-read per connection.
-        refuse_own: bool,
-    },
+    Direct { allow_private: bool, own: OwnGuard },
     Tunnel(TunnelDialer),
 }
 
+/// Whether a direct upstream refuses this machine's own addresses (and loopback).
+#[derive(Clone, Debug)]
+pub enum OwnGuard {
+    /// The Android path: its proxy sits behind the phone's adb reverse, not on a LAN.
+    Off,
+    /// iPhone capture: `own_addresses()` read per connection, refused when unreadable.
+    Live,
+    /// A fixed list, so tests can run the guard against addresses of their choosing.
+    #[cfg(test)]
+    Fixed(Vec<IpAddr>),
+}
+
 impl Upstream {
-    pub fn direct(allow_private: bool, refuse_own: bool) -> Self {
-        Upstream::Direct {
-            allow_private,
-            refuse_own,
-        }
+    pub fn direct(allow_private: bool, own: OwnGuard) -> Self {
+        Upstream::Direct { allow_private, own }
     }
 
     /// A byte stream to `host:port` with the time its name lookup took (none through a tunnel,
@@ -763,10 +769,7 @@ impl Upstream {
                     kind: "tunnel",
                     reason,
                 }),
-            Upstream::Direct {
-                allow_private,
-                refuse_own,
-            } => {
+            Upstream::Direct { allow_private, own } => {
                 let looking = Instant::now();
                 let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
                     .await
@@ -778,13 +781,16 @@ impl Upstream {
                 let dns = ms(looking.elapsed());
                 // Fail closed: with the machine's addresses unreadable nothing can be said to be
                 // somebody else's.
-                let own = if *refuse_own {
-                    Some(crate::ios_proxy::own_addresses().map_err(|e| Failure {
-                        kind: "refused_address",
-                        reason: format!("the Node cannot read its own addresses: {e}"),
-                    })?)
-                } else {
-                    None
+                let own = match own {
+                    OwnGuard::Off => None,
+                    OwnGuard::Live => {
+                        Some(crate::ios_proxy::own_addresses().map_err(|e| Failure {
+                            kind: "refused_address",
+                            reason: format!("the Node cannot read its own addresses: {e}"),
+                        })?)
+                    }
+                    #[cfg(test)]
+                    OwnGuard::Fixed(list) => Some(list.clone()),
                 };
                 let allowed: Vec<SocketAddr> = addrs
                     .iter()
@@ -816,6 +822,180 @@ impl Upstream {
     }
 }
 
+/// Run `fut` until it ends or `closed` is cancelled, whichever comes first.
+pub(crate) fn spawn_until<F>(closed: &CancellationToken, fut: F)
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    let closed = closed.clone();
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = closed.cancelled() => {}
+            _ = fut => {}
+        }
+    });
+}
+
+/// An answered exchange, and how long its phases took (`send_upstream`).
+pub(crate) struct Exchange {
+    pub res: Response<Incoming>,
+    pub dns: Option<f64>,
+    pub tcp: f64,
+    pub ssl: Option<f64>,
+    pub sending: Instant,
+    pub answered: Instant,
+}
+
+/// Why an exchange was not answered: `reason` for the record (it names the host, so never for a
+/// log line), `status` and `text` for the phone.
+pub(crate) struct Refusal {
+    pub kind: &'static str,
+    pub reason: String,
+    pub status: StatusCode,
+    pub text: String,
+}
+
+impl Refusal {
+    fn new(kind: &'static str, reason: String, status: StatusCode, text: &str) -> Self {
+        Refusal {
+            kind,
+            reason,
+            status,
+            text: text.to_string(),
+        }
+    }
+}
+
+/// One proxied request to `host:port` on a fresh connection (TLS verified against the real
+/// certificate when `tls` is given), in origin form with hop-by-hop headers dropped; a 101 is
+/// joined to the phone's side. Records and logs nothing: the capture records around it, an idle
+/// iPhone (`ios_listener`) must leave no trace. Tasks it leaves running end with `closed`.
+pub(crate) async fn send_upstream(
+    upstream: &Upstream,
+    tls: Option<Arc<rustls::ClientConfig>>,
+    host: &str,
+    port: u16,
+    path: &str,
+    mut req: Request<ProxyBody>,
+    closed: &CancellationToken,
+) -> std::result::Result<Exchange, Refusal> {
+    let https = tls.is_some();
+    let dialing = Instant::now();
+    let (stream, dns) = upstream.dial(host, port).await.map_err(|f| {
+        let text = f.reason.clone();
+        Refusal::new(f.kind, f.reason, StatusCode::BAD_GATEWAY, &text)
+    })?;
+    let tcp = (ms(dialing.elapsed()) - dns.unwrap_or(0.0)).max(0.0);
+    let handshaking = Instant::now();
+    let stream: Box<dyn Io> = match tls {
+        Some(config) => {
+            let Ok(name) = ServerName::try_from(host.to_string()) else {
+                return Err(Refusal::new(
+                    "bad_host",
+                    host.to_string(),
+                    StatusCode::BAD_GATEWAY,
+                    "not a host name",
+                ));
+            };
+            match timeout(
+                HANDSHAKE_TIMEOUT,
+                TlsConnector::from(config).connect(name, stream),
+            )
+            .await
+            {
+                Ok(Ok(tls)) => Box::new(tls),
+                Ok(Err(e)) => {
+                    let reason = format!("the upstream certificate did not verify: {e}");
+                    return Err(Refusal::new(
+                        "upstream_tls",
+                        reason.clone(),
+                        StatusCode::BAD_GATEWAY,
+                        &reason,
+                    ));
+                }
+                Err(_) => {
+                    return Err(Refusal::new(
+                        "upstream_tls",
+                        "TLS handshake timed out".into(),
+                        StatusCode::GATEWAY_TIMEOUT,
+                        "upstream TLS timed out",
+                    ))
+                }
+            }
+        }
+        None => stream,
+    };
+    let ssl = https.then(|| ms(handshaking.elapsed()));
+    let (mut sender, conn) = hyper::client::conn::http1::Builder::new()
+        .preserve_header_case(true)
+        .handshake::<_, ProxyBody>(TokioIo::new(stream))
+        .await
+        .map_err(|e| {
+            Refusal::new(
+                "upstream_http",
+                e.to_string(),
+                StatusCode::BAD_GATEWAY,
+                "upstream refused HTTP",
+            )
+        })?;
+    spawn_until(closed, async move {
+        let _ = conn.with_upgrades().await;
+    });
+    for name in HOP_BY_HOP {
+        req.headers_mut().remove(*name);
+    }
+    // A WebSocket (or other) upgrade: the phone's side, to join to the upstream's on a 101.
+    let phone_upgrade = if req.headers().contains_key(header::UPGRADE) {
+        req.extensions_mut().remove::<hyper::upgrade::OnUpgrade>()
+    } else {
+        None
+    };
+    *req.uri_mut() = path
+        .parse::<Uri>()
+        .unwrap_or_else(|_| Uri::from_static("/"));
+    if !req.headers().contains_key(header::HOST) {
+        let default_port = if https { 443 } else { 80 };
+        let value = if port == default_port {
+            host.to_string()
+        } else {
+            format!("{host}:{port}")
+        };
+        if let Ok(v) = HeaderValue::from_str(&value) {
+            req.headers_mut().insert(header::HOST, v);
+        }
+    }
+    let sending = Instant::now();
+    let mut res = sender.send_request(req).await.map_err(|e| {
+        Refusal::new(
+            "upstream_http",
+            e.to_string(),
+            StatusCode::BAD_GATEWAY,
+            "the upstream did not answer",
+        )
+    })?;
+    let answered = Instant::now();
+    if res.status() == StatusCode::SWITCHING_PROTOCOLS {
+        if let Some(phone_side) = phone_upgrade {
+            let upstream_side = hyper::upgrade::on(&mut res);
+            spawn_until(closed, async move {
+                if let (Ok(p), Ok(u)) = (phone_side.await, upstream_side.await) {
+                    let _ =
+                        tokio::io::copy_bidirectional(&mut TokioIo::new(p), &mut TokioIo::new(u))
+                            .await;
+                }
+            });
+        }
+    }
+    Ok(Exchange {
+        res,
+        dns,
+        tcp,
+        ssl,
+        sending,
+        answered,
+    })
+}
+
 // ── The session's capture ────────────────────────────────────────────────────────────────────────
 
 pub struct Capture {
@@ -830,6 +1010,8 @@ pub struct Capture {
     /// The CA is in the device's system trust store (XEN-136): every app that trusts the store is
     /// decrypted, so [`SYSTEM_HOSTS`] are passed through unless the session named its hosts.
     system_trust: AtomicBool,
+    /// Cancelled by `close`: every connection, tunnel and upgrade this capture serves ends.
+    closed: CancellationToken,
 }
 
 /// How many evicted entries' sequences are remembered, to tell a live reader what it missed.
@@ -918,6 +1100,7 @@ impl Capture {
             passthrough: Mutex::new(HashSet::new()),
             counter: AtomicU64::new(0),
             system_trust: AtomicBool::new(false),
+            closed: CancellationToken::new(),
         };
         for raw in &config.mocks {
             capture.add_rule(raw)?;
@@ -1057,6 +1240,16 @@ impl Capture {
             && !self.config.exclude.iter().any(|p| host_matches(p, &host))
     }
 
+    /// End every connection this capture serves, now and later: a phone's keep-alive connections
+    /// and tunnels would otherwise go on being decrypted and recorded after its session.
+    pub fn close(&self) {
+        self.closed.cancel();
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed.is_cancelled()
+    }
+
     /// Say the CA went into the device's system trust store for this session (XEN-136).
     pub fn set_system_trust(&self, on: bool) {
         self.system_trust.store(on, Ordering::SeqCst);
@@ -1154,7 +1347,7 @@ impl Capture {
     ) -> tokio::task::JoinHandle<()> {
         let upstream = match tunnel {
             Some(dialer) => Upstream::Tunnel(dialer),
-            None => Upstream::direct(self.config.allow_private, false),
+            None => Upstream::direct(self.config.allow_private, OwnGuard::Off),
         };
         tokio::spawn(async move {
             while let Ok((phone, _)) = listener.accept().await {
@@ -1185,13 +1378,17 @@ impl Capture {
             let authority = authority.clone();
             async move { Ok::<_, Infallible>(me.handle(req, upstream, authority).await) }
         });
-        if let Err(e) = hyper::server::conn::http1::Builder::new()
+        let connection = hyper::server::conn::http1::Builder::new()
             .preserve_header_case(true)
             .serve_connection(TokioIo::new(io), service)
-            .with_upgrades()
-            .await
-        {
-            debug!(error = %e, "capture connection ended");
+            .with_upgrades();
+        tokio::select! {
+            _ = self.closed.cancelled() => {}
+            ended = connection => {
+                if let Err(e) = ended {
+                    debug!(error = %e, "capture connection ended");
+                }
+            }
         }
     }
 
@@ -1345,79 +1542,6 @@ impl Capture {
         }
         entry.request_headers = redacted(&parts.headers);
 
-        // Upstream: a fresh connection, TLS verified against the real certificate.
-        let dialing = Instant::now();
-        let (stream, dns) = match upstream.dial(&host, port).await {
-            Ok(s) => s,
-            Err(f) => {
-                let res = plain(StatusCode::BAD_GATEWAY, &f.reason);
-                self.fail(entry, started, f.kind, f.reason);
-                return res;
-            }
-        };
-        let tcp = (ms(dialing.elapsed()) - dns.unwrap_or(0.0)).max(0.0);
-        let handshaking = Instant::now();
-        let stream: Box<dyn Io> = if scheme == "https" {
-            let name = match ServerName::try_from(host.clone()) {
-                Ok(n) => n,
-                Err(_) => {
-                    self.fail(entry, started, "bad_host", host.clone());
-                    return plain(StatusCode::BAD_GATEWAY, "not a host name");
-                }
-            };
-            match timeout(
-                HANDSHAKE_TIMEOUT,
-                TlsConnector::from(self.tls_client.clone()).connect(name, stream),
-            )
-            .await
-            {
-                Ok(Ok(tls)) => Box::new(tls),
-                Ok(Err(e)) => {
-                    let reason = format!("the upstream certificate did not verify: {e}");
-                    self.fail(entry, started, "upstream_tls", reason.clone());
-                    return plain(StatusCode::BAD_GATEWAY, &reason);
-                }
-                Err(_) => {
-                    self.fail(
-                        entry,
-                        started,
-                        "upstream_tls",
-                        "TLS handshake timed out".into(),
-                    );
-                    return plain(StatusCode::GATEWAY_TIMEOUT, "upstream TLS timed out");
-                }
-            }
-        } else {
-            stream
-        };
-        let ssl = (scheme == "https").then(|| ms(handshaking.elapsed()));
-        let mut timings = Timings {
-            dns,
-            // HAR's connect includes the TLS handshake.
-            connect: Some(tcp + ssl.unwrap_or(0.0)),
-            ssl,
-            ..Timings::default()
-        };
-        let (mut sender, conn) = match hyper::client::conn::http1::Builder::new()
-            .preserve_header_case(true)
-            .handshake::<_, ProxyBody>(TokioIo::new(stream))
-            .await
-        {
-            Ok(pair) => pair,
-            Err(e) => {
-                self.fail(entry, started, "upstream_http", e.to_string());
-                return plain(StatusCode::BAD_GATEWAY, "upstream refused HTTP");
-            }
-        };
-        tokio::spawn(async move {
-            let _ = conn.with_upgrades().await;
-        });
-        // A WebSocket (or other) upgrade: the phone's side, to join to the upstream's on a 101.
-        let phone_upgrade = if parts.headers.contains_key(header::UPGRADE) {
-            parts.extensions.remove::<hyper::upgrade::OnUpgrade>()
-        } else {
-            None
-        };
         // When the request's body was all handed to the connection: the end of `send` (see
         // `send_ended`). A request without a body is sent with its head.
         let has_body = !outgoing_body.is_end_stream();
@@ -1426,30 +1550,29 @@ impl Capture {
         let request_body = TeeBody::new(outgoing_body, limit).on_end(move |_, _| {
             *mark_sent.lock().unwrap() = Some(Instant::now());
         });
-        let mut out = Request::from_parts(parts, BodyExt::boxed(request_body));
-        *out.uri_mut() = path
-            .parse::<Uri>()
-            .unwrap_or_else(|_| Uri::from_static("/"));
-        if !out.headers().contains_key(header::HOST) {
-            let default_port = if scheme == "https" { 443 } else { 80 };
-            let value = if port == default_port {
-                host.clone()
-            } else {
-                format!("{host}:{port}")
-            };
-            if let Ok(v) = HeaderValue::from_str(&value) {
-                out.headers_mut().insert(header::HOST, v);
-            }
-        }
-        let sending = Instant::now();
-        let mut res = match sender.send_request(out).await {
-            Ok(res) => res,
-            Err(e) => {
-                self.fail(entry, started, "upstream_http", e.to_string());
-                return plain(StatusCode::BAD_GATEWAY, "the upstream did not answer");
+        let out = Request::from_parts(parts, BodyExt::boxed(request_body));
+        let tls = (scheme == "https").then(|| self.tls_client.clone());
+        let Exchange {
+            res,
+            dns,
+            tcp,
+            ssl,
+            sending,
+            answered,
+        } = match send_upstream(&upstream, tls, &host, port, &path, out, &self.closed).await {
+            Ok(exchange) => exchange,
+            Err(refusal) => {
+                self.fail(entry, started, refusal.kind, refusal.reason);
+                return plain(refusal.status, &refusal.text);
             }
         };
-        let answered = Instant::now();
+        let mut timings = Timings {
+            dns,
+            // HAR's connect includes the TLS handshake.
+            connect: Some(tcp + ssl.unwrap_or(0.0)),
+            ssl,
+            ..Timings::default()
+        };
         let sent = send_ended(sending, answered, *sent_at.lock().unwrap(), has_body);
         timings.send = ms(sent - sending);
         timings.wait = ms(answered - sent);
@@ -1458,18 +1581,6 @@ impl Capture {
         entry.response_headers = redacted(res.headers());
 
         if res.status() == StatusCode::SWITCHING_PROTOCOLS {
-            if let Some(phone_side) = phone_upgrade {
-                let upstream_side = hyper::upgrade::on(&mut res);
-                tokio::spawn(async move {
-                    if let (Ok(p), Ok(u)) = (phone_side.await, upstream_side.await) {
-                        let _ = tokio::io::copy_bidirectional(
-                            &mut TokioIo::new(p),
-                            &mut TokioIo::new(u),
-                        )
-                        .await;
-                    }
-                });
-            }
             entry.duration_ms = started.elapsed().as_millis() as u64;
             self.push(entry);
             let (rparts, _) = res.into_parts();
@@ -1554,7 +1665,7 @@ impl Capture {
             .to_string();
         let port = authority.port_u16().unwrap_or(443);
         let me = self.clone();
-        tokio::spawn(async move {
+        spawn_until(&self.closed, async move {
             let upgraded = match hyper::upgrade::on(req).await {
                 Ok(u) => TokioIo::new(u),
                 Err(e) => return debug!(error = %e, "CONNECT upgrade failed"),
