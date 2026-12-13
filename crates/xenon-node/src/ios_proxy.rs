@@ -629,6 +629,7 @@ pub fn run_setup(
         "iPhone {udid}: capture port {port}.
 PAC URL:    {pac}
 CA profile: {profile}
+Node state: {state}
 
 On the phone, once:
   1. Join a Wi-Fi network from which this Mac ({proxy_host}) is reachable.
@@ -643,7 +644,8 @@ The phone is offered for network capture once it fetches its PAC file from this 
 Node runs (turn its Wi-Fi off and on). Any earlier setup of this phone is cleared. A phone moved
 to another Node is set up again there.
 ",
-        profile = profile.display()
+        profile = profile.display(),
+        state = state_path.display()
     ))
 }
 
@@ -912,7 +914,17 @@ pub async fn serve_pac_on(
     proxy_host: String,
     refresh: Refresh,
 ) {
-    while let Ok((stream, peer)) = listener.accept().await {
+    loop {
+        let (stream, peer) = match listener.accept().await {
+            Ok(accepted) => accepted,
+            Err(e) => {
+                // Out of descriptors and the like: ending here would leave every phone offered
+                // with no PAC file to fetch.
+                tracing::debug!("iOS capture: PAC accept failed: {e}");
+                tokio::time::sleep(StdDuration::from_millis(100)).await;
+                continue;
+            }
+        };
         let ip = peer.ip().to_canonical();
         // Closed without a word: a stranger learns nothing, not even that this is a PAC server.
         if !config.allow.iter().any(|net| net.contains(&ip)) {
@@ -1688,6 +1700,7 @@ console.log(JSON.stringify(hosts.map((h) => f('http://x/', h))));
             "{text}"
         );
         assert!(text.contains(&profile.display().to_string()), "{text}");
+        assert!(text.contains(&state.display().to_string()), "{text}");
         let ca = CaptureCa::load_or_create(&state).unwrap();
         let registry = Registry::load(&Registry::path_for(&state)).unwrap();
         let phone = registry.phone(udid).unwrap();
