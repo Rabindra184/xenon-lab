@@ -247,7 +247,7 @@ fn file_stamp(path: &Path) -> Option<FileStamp> {
 
 /// Held while the file is read and rewritten, by the Node and the setup command alike. A file of
 /// its own: the record itself is replaced by a rename, which would leave a lock on the old one.
-fn lock_file(path: &Path) -> Result<std::fs::File> {
+pub(crate) fn lock_file(path: &Path) -> Result<std::fs::File> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
