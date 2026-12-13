@@ -48,13 +48,15 @@ ignores.
 
 **Refused:**
 
-- on iOS: no proxy setting is reachable there (ADR-0025);
+- on an iOS simulator, and on an iPhone that does not list `network.capture` (not set up, or the
+  Node's iOS capture is off); see the iPhone amendment;
 - together with the `Offline` network profile: the proxy reaches the internet over USB with the
   radios off, so the session would not be offline. `setNetworkProfile Offline` is refused while
   capturing, too;
 - on a Node that does not list `network.capture`, rather than run the session uncaptured.
 
-A capturing session is matched only to a device with the `network.capture` capability (Android).
+A capturing session is matched only to a device with the `network.capture` capability (Android,
+and an iPhone that is set up; see the iPhone amendment).
 Starting a capture is audited (`session.network_capture`).
 
 ### On the Node: `capture.rs`
@@ -291,15 +293,89 @@ reason?}` (`real_device`, `android_14_or_later`, `no_root`, `install_failed`), t
   root script containing a single quote is refused.
 - **Protocol.** `capture.reason` is an enum of the four codes; the Hub audits only those.
 
+### Amendment 2026-12-13: iPhones
+
+A real iPhone is captured per session, asked for exactly as on Android (`xenon:networkCapture`).
+No proxy setting can be switched on an iPhone per session, so the phone is set up once and its
+traffic goes to the Node all the time; only a capturing session records it. Lab phones are
+dedicated test phones, so that is acceptable.
+
+**Decided:**
+
+- **On the phone, once** (`xenon-node ios-capture-setup --udid <udid>`): Wi-Fi proxy Automatic
+  with the phone's PAC URL (`http://<mac>.local:<pac port>/ios/<udid>.pac`, the Bonjour name so a
+  DHCP change does not break it), the Node's CA installed as a profile (a certificate payload
+  only) and given full trust in Certificate Trust Settings, cellular data off. The phone and the
+  Mac mini share a local network. Cellular bypasses the proxy: a phone with cellular data on can
+  be missed.
+- **A port per phone.** The Node gives each iPhone a stable port from `XENON_IOS_CAPTURE_PORTS`
+  (default 19100-19199), kept by udid in `<state>.ios-proxy.json`; the port is how a connection
+  is tied to a phone and so to a session. Listeners bind to `XENON_IOS_CAPTURE_BIND` only and
+  accept only addresses in `XENON_IOS_CAPTURE_ALLOW` (required), and a port only the address that
+  last fetched that phone's PAC. Unset `_BIND`: no PAC server, no listeners, no iPhone capture.
+- **The PAC** (served on `XENON_IOS_CAPTURE_PAC_PORT`, default 19099, generated from the same
+  table as the Node's own routing, `route_for`): `DIRECT` for Apple's services, the Mac mini and
+  loopback and link-local addresses; private and internal hosts (plain names, `*.local`, private
+  ranges) go through the proxy, so staging calls are captured, unless `XENON_IOS_CAPTURE_PRIVATE=0`
+  (then `DIRECT`); everything else is `PROXY <mac>.local:<phone port>; DIRECT`. The trailing
+  `DIRECT` is meant to keep the phone online with the Node down. **Not yet measured** on a real
+  iPhone (whether and how fast iOS falls back when the proxy refuses, times out, or the PAC URL
+  cannot be fetched): to be measured on the lab iPhone (plan Tasks 0 and 8). Until then it is a
+  design intent, not a result.
+- **Idle.** A phone no capturing session holds is passed through: `CONNECT` becomes raw TCP,
+  plain HTTP is forwarded, through the address guards. Nothing is decrypted, recorded or logged,
+  not even host names.
+- **Capturing.** `automation.start` for a session that holds the phone and asks for capture
+  switches that phone's listener to the capture engine of this ADR with the session's settings
+  and the lease's fencing token; at the session's end, the lease's or cleanup's it goes back to
+  idle and the HAR is uploaded as for Android. Attaching a capture closes the phone's idle
+  connections so that apps already running reconnect through the proxy and are captured; the HAR
+  still says once that connections opened before the capture began are not included. If no
+  connection reached the port during the session, the HAR and the live view carry a comment
+  saying so and naming the likely causes (cellular, Wi-Fi off, proxy removed), so it is never
+  read as "the app made no requests". An untrusted CA shows as `not_decrypted` entries.
+- **A phone is offered** (`network.capture`) only while the PAC server and its port are up and the
+  phone fetched its PAC under the Node's current CA; the Node cannot see whether the CA is
+  trusted. The record is keyed on the hash of the CA's public key. The CA's certificate is now
+  kept in `<state>.capture-ca.pem` beside the key (it was re-signed at every start), so the
+  profile stays valid across restarts; this also makes the Android CA bundle stable. A lost or
+  replaced key (a Node revoke, a new state file) makes a new CA: the phone loses the capability and
+  the Node logs that setup must run again. Phones set up before this change must run setup again.
+  A phone's record is dropped after 30 days without its PAC being served; a phone moved to
+  another Node is set up there.
+- **The Node dials private targets for iPhones.** On an iPhone port, with
+  `XENON_IOS_CAPTURE_PRIVATE` on (the default whenever `_BIND` is set), the Node may connect to
+  private addresses (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7). Always refused: loopback,
+  link-local and metadata, unspecified, multicast, and every address of the Node's own machine,
+  so a phone cannot reach the Node's or the Hub's own services through it. Android's guards are
+  unchanged. This amends ADR-0025's "the Node never dials a target" a second time.
+- **The Hub** no longer refuses iOS; matching on `network.capture` decides. A simulator is still
+  refused, with its own message.
+- **Setup command.** It runs as the Node's user with the Node's environment, after the Node has
+  started once (it refuses when the state's CA key does not exist or a state file belongs to
+  another user), prints the port, the PAC URL and the steps, writes the profile
+  (`<udid>-capture-ca.mobileconfig`), and clears any earlier record of the phone. It works while
+  the Node runs, with no restart: the Node reloads the registry when the file changes.
+
+**Consequences:**
+
+- Real-device acceptance (decrypted HTTPS in the HAR and live view, a pinned app as
+  `not_decrypted`, the PAC fallback measured, the no-traffic comment) is pending.
+- Not built for iPhones: simulators; HTTP/2 to the phone; HTTP/3 and QUIC; apps that ignore the
+  proxy; cellular.
+- Every Wi-Fi connection of a set-up phone passes the Node while it runs. Nothing but a capturing
+  session records or decrypts it.
+
 ## Consequences
 
-- The Node now dials targets for a phone. It does so only for a session that asked for capture,
+- The Node now dials targets for a phone. It does so only for a session that asked for capture
+  (for an iPhone, also private addresses, see the amendment of 2026-12-13),
   only to public addresses, and never to its own machine or networks. This amends ADR-0025's
   "the Node never dials a target" and the constitution's least-access note.
 - Not built:
   - installing the CA on real phones, on Android 14 and later, and on emulators without root
     (`google_apis_playstore`); see the amendment;
-  - iOS;
+  - iOS simulators, and cellular on an iPhone (see the iPhone amendment);
   - HTTP/2 to the phone (apps fall back to HTTP/1.1);
   - HTTP/3 and other UDP;
   - apps that ignore the system proxy;

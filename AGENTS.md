@@ -389,7 +389,21 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `adb root`), the Node mounts a tmpfs copy of the system trust store with its CA added before
   Appium starts (`crates/xenon-node/src/emulator_ca.rs`), recorded as `ca_mount` in the tunnel's
   records and taken down with the proxy; never on a real phone. The start answers
-  `capture {ca, reason?}` and the audit says `caInstalled`. The only
+  `capture {ca, reason?}` and the audit says `caInstalled`. A real iPhone is captured through a
+  per-phone proxy set once on the phone (ADR-0034, amendment 2026-12-13;
+  `crates/xenon-node/src/ios_proxy.rs`, `ios_listener.rs`): `XENON_IOS_CAPTURE_BIND` turns it on,
+  one port per phone, a PAC at `/ios/<udid>.pac` (Apple's services, the Mac mini, loopback and
+  link-local `DIRECT`; private hosts proxied; ends `; DIRECT`, fallback not yet measured on a
+  phone), `xenon-node ios-capture-setup --udid <udid>` (run as the Node's user with its
+  environment, after the Node has started once; works while it runs) writes the CA profile and
+  the record. `network.capture` is listed only while the PAC server and the phone's port are up
+  and the phone fetched its PAC under the current CA (key hash; the certificate is kept in
+  `<state>.capture-ca.pem`; records unserved 30 days are pruned). Idle traffic is passed through
+  untouched, never decrypted, recorded or logged; the Node's own addresses and loopback are
+  always refused, private ones dialled unless `_PRIVATE=0`. Attaching ends the phone's idle
+  connections; the HAR says connections opened before are missing, or that nothing reached the
+  proxy. The Hub matches on `network.capture`; simulators refused. Not built: HTTP/2 to the
+  phone, QUIC, cellular. The only
   other artifact route that serves bytes is `/log`: a `device_log`'s last 2 MiB as text, cut at a
   line, for the session page's log viewer (`web/src/screens/DeviceLogViewer.tsx`).
 - **Native automation** (ADR-0009, ADR-0010): on-device agents answer JSON-line commands;
@@ -775,7 +789,11 @@ with a larger `XENON_RECORDING_MAX_SIZE`).
 `XENON_FFMPEG` (absolute path of the ffmpeg that burns marks into recordings, ADR-0048; else
 `ffmpeg` on PATH; without one with overlay, concat, png and H.264, burn-in answers 501).
 
-Node-side extras: `XENON_SIMULATOR_APP_INSTALL=1` (library builds may be installed on this
+Node-side extras: `XENON_IOS_CAPTURE_BIND` (the Mac mini's LAN address; unset, iPhone network
+capture is off) with `XENON_IOS_CAPTURE_ALLOW` (CIDR list of the phones' network, required with
+`_BIND`), `XENON_IOS_CAPTURE_PORTS` (`19100-19199`, one port per phone),
+`XENON_IOS_CAPTURE_PAC_PORT` (19099) and `XENON_IOS_CAPTURE_PRIVATE` (on with `_BIND`; `0`
+sends private hosts `DIRECT` and refuses them); `XENON_SIMULATOR_APP_INSTALL=1` (library builds may be installed on this
 Node's iOS simulators; off by default: a simulator app runs as the Node's macOS user, so run
 such a Node under a dedicated user, ADR-0039); `XENON_IOS_WDA_XCTESTRUN` (WebDriverAgent for iOS `/wd/hub` sessions, built by
 `native/ios-wda/build.sh`; unset, iOS sessions are refused) and `XENON_IPROXY`;
