@@ -114,13 +114,15 @@ fn parse_ports(text: &str) -> Result<RangeInclusive<u16>> {
     Ok(from..=to)
 }
 
-/// The hex SHA-256 of the capture CA's certificate: what a phone was set up to trust. A new CA
-/// (the key file was lost) makes every phone's trust stale.
+/// The hex SHA-256 of the capture CA's public key: what a phone was set up to trust. A new CA (the
+/// key file was lost) makes every phone's trust stale. Not the certificate's: it is signed afresh
+/// at every start, while a phone trusts the same subject and key.
 pub fn ca_sha256(ca: &CaptureCa) -> String {
-    Sha256::digest(ca.cert_der())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    hex(&Sha256::digest(ca.public_key_der()))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// What one phone has been set up with.
@@ -129,13 +131,102 @@ pub struct PhoneSetup {
     pub port: u16,
     /// The CA the phone was last set up to trust.
     pub ca_sha256: String,
+    /// When the setup command last ran for the phone. The setup command and the Node write the
+    /// record from two processes; the newer setup wins.
+    #[serde(default)]
+    pub reset_at: Option<DateTime<Utc>>,
     /// When the phone last fetched its PAC file: proof its Wi-Fi proxy is set.
     pub pac_seen_at: Option<DateTime<Utc>>,
     /// Where that fetch came from. Without one, no address may use the phone's port.
     pub pac_addr: Option<IpAddr>,
 }
 
-/// Per-phone ports and setup, persisted at `<state>.ios-proxy.json` (0600).
+impl PhoneSetup {
+    /// One record from the Node's copy and the file's: the newer setup, with the newer PAC fetch
+    /// as long as it came after that setup (one before it is proof of the setup undone).
+    fn merged(mine: &PhoneSetup, theirs: &PhoneSetup) -> PhoneSetup {
+        let (mut winner, loser) = if theirs.reset_at > mine.reset_at {
+            (theirs.clone(), mine)
+        } else {
+            (mine.clone(), theirs)
+        };
+        let after_setup = match (loser.pac_seen_at, winner.reset_at) {
+            (Some(seen), Some(reset)) => seen >= reset,
+            _ => true,
+        };
+        if loser.pac_seen_at > winner.pac_seen_at && after_setup {
+            winner.pac_seen_at = loser.pac_seen_at;
+            winner.pac_addr = loser.pac_addr;
+        }
+        winner
+    }
+}
+
+/// Which version of the file this copy last read or wrote. A rename makes a new inode, so a write
+/// within the clock's resolution is still seen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileStamp {
+    modified: Option<std::time::SystemTime>,
+    len: u64,
+    inode: u64,
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    let inode = std::os::unix::fs::MetadataExt::ino(&meta);
+    #[cfg(not(unix))]
+    let inode = 0;
+    Some(FileStamp {
+        modified: meta.modified().ok(),
+        len: meta.len(),
+        inode,
+    })
+}
+
+/// Held while the file is read and rewritten, by the Node and the setup command alike. A file of
+/// its own: the record itself is replaced by a rename, which would leave a lock on the old one.
+fn lock_file(path: &Path) -> Result<std::fs::File> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
+    let lock_path = path.with_extension("json.lock");
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).truncate(false).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options
+        .open(&lock_path)
+        .with_context(|| format!("opening {}", lock_path.display()))?;
+    file.lock()
+        .with_context(|| format!("locking {}", lock_path.display()))?;
+    Ok(file)
+}
+
+/// The phones in the file; none when it is missing. A file that does not parse is replaced at
+/// the next write rather than stopping every write after it.
+fn read_phones(path: &Path) -> Result<BTreeMap<String, PhoneSetup>> {
+    match std::fs::read(path) {
+        Ok(bytes) => match serde_json::from_slice::<Registry>(&bytes) {
+            Ok(registry) => Ok(registry.phones),
+            Err(e) => {
+                tracing::warn!(
+                    "iOS capture: {} is unreadable, rewriting it: {e}",
+                    path.display()
+                );
+                Ok(BTreeMap::new())
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
+/// Per-phone ports and setup, persisted at `<state>.ios-proxy.json` (0600). Written by the running
+/// Node and by `xenon-node ios-capture-setup`: every write merges with the file under a lock.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Registry {
     #[serde(skip)]
@@ -144,6 +235,13 @@ pub struct Registry {
     #[serde(skip, default = "default_ports")]
     ports: RangeInclusive<u16>,
     phones: BTreeMap<String, PhoneSetup>,
+    /// The file as this copy last read or wrote it.
+    #[serde(skip)]
+    seen: Option<FileStamp>,
+    /// Pruned since the last write, with the setup they had: the file's copy of such a phone is
+    /// dropped too, unless it was set up again since.
+    #[serde(skip)]
+    forgotten: BTreeMap<String, Option<DateTime<Utc>>>,
 }
 
 fn default_ports() -> RangeInclusive<u16> {
@@ -157,6 +255,7 @@ impl Registry {
 
     /// Read the record at `path`; a missing file is an empty record.
     pub fn load(path: &Path) -> Result<Self> {
+        let seen = file_stamp(path);
         let mut registry = match std::fs::read(path) {
             Ok(bytes) => serde_json::from_slice::<Registry>(&bytes)
                 .with_context(|| format!("reading {}", path.display()))?,
@@ -164,10 +263,13 @@ impl Registry {
                 path: PathBuf::new(),
                 ports: DEFAULT_PORTS,
                 phones: BTreeMap::new(),
+                seen: None,
+                forgotten: BTreeMap::new(),
             },
             Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
         };
         registry.path = path.to_path_buf();
+        registry.seen = seen;
         Ok(registry)
     }
 
@@ -203,6 +305,7 @@ impl Registry {
         let phone = self.phones.entry(udid.to_string()).or_insert(PhoneSetup {
             port,
             ca_sha256: String::new(),
+            reset_at: None,
             pac_seen_at: None,
             pac_addr: None,
         });
@@ -219,11 +322,28 @@ impl Registry {
                 PhoneSetup {
                     port,
                     ca_sha256: ca_sha256.to_string(),
+                    reset_at: Some(Utc::now()),
                     pac_seen_at: None,
                     pac_addr: None,
                 },
             );
         }
+    }
+
+    /// The setup command's write: `reset` against the file as it is now, under the lock, so the
+    /// port it hands out is one no running Node has given another phone. Returns the port.
+    pub fn reset_on_disk(
+        path: &Path,
+        ports: RangeInclusive<u16>,
+        udid: &str,
+        ca_sha256: &str,
+    ) -> Result<u16> {
+        let _lock = lock_file(path)?;
+        let mut registry = Registry::load(path)?.with_ports(ports);
+        let port = registry.port_for(udid)?;
+        registry.reset(udid, ca_sha256);
+        registry.write()?;
+        Ok(port)
     }
 
     /// The phone fetched its PAC file from `from`.
@@ -253,25 +373,278 @@ impl Registry {
     /// Forget phones whose PAC file was last fetched more than 30 days ago.
     pub fn prune(&mut self, now: DateTime<Utc>) {
         let cutoff = now - Duration::days(UNSEEN_AFTER_DAYS);
-        self.phones
-            .retain(|_, p| p.pac_seen_at.is_none_or(|seen| seen >= cutoff));
+        let forgotten = &mut self.forgotten;
+        self.phones.retain(|udid, p| {
+            let keep = p.pac_seen_at.is_none_or(|seen| seen >= cutoff);
+            if !keep {
+                forgotten.insert(udid.clone(), p.reset_at);
+            }
+            keep
+        });
     }
 
-    /// Write atomically, readable only by this user.
-    pub fn save(&self) -> Result<()> {
+    /// Take in what another process wrote (the setup command, while this Node runs), when the
+    /// file changed since this copy last read or wrote it. Whether this copy changed.
+    pub fn reload_if_changed(&mut self) -> Result<bool> {
+        if file_stamp(&self.path) == self.seen {
+            return Ok(false);
+        }
+        let _lock = lock_file(&self.path)?;
+        let phones = read_phones(&self.path)?;
+        self.seen = file_stamp(&self.path);
+        let before = self.phones.clone();
+        self.merge(phones);
+        Ok(self.phones != before)
+    }
+
+    /// Write atomically, readable only by this user, merged with what the file holds now: a
+    /// setup written since this copy was read is kept, and this copy takes it in.
+    pub fn save(&mut self) -> Result<()> {
+        let _lock = lock_file(&self.path)?;
+        let phones = read_phones(&self.path)?;
+        self.merge(phones);
+        self.write()?;
+        self.forgotten.clear();
+        Ok(())
+    }
+
+    fn merge(&mut self, theirs: BTreeMap<String, PhoneSetup>) {
+        for (udid, phone) in theirs {
+            if self
+                .forgotten
+                .get(&udid)
+                .is_some_and(|reset_at| phone.reset_at <= *reset_at)
+            {
+                continue;
+            }
+            match self.phones.get_mut(&udid) {
+                Some(mine) => *mine = PhoneSetup::merged(mine, &phone),
+                None => {
+                    self.phones.insert(udid, phone);
+                }
+            }
+        }
+        self.one_phone_per_port();
+    }
+
+    /// Two copies that each gave a port away unseen (a write that failed) may name one port twice:
+    /// the newer setup keeps it and the other phone moves.
+    fn one_phone_per_port(&mut self) {
+        let mut claims: Vec<(Option<DateTime<Utc>>, String, u16)> = self
+            .phones
+            .iter()
+            .map(|(udid, p)| (p.reset_at, udid.clone(), p.port))
+            .collect();
+        claims.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        let mut taken = std::collections::BTreeSet::new();
+        let mut moved = Vec::new();
+        for (_, udid, port) in claims {
+            if !taken.insert(port) {
+                moved.push(udid);
+            }
+        }
+        for udid in moved {
+            // Out of the range, so `port_for` gives it a free one.
+            if let Some(phone) = self.phones.get_mut(&udid) {
+                phone.port = 0;
+            }
+            if let Err(e) = self.port_for(&udid) {
+                tracing::warn!(udid, "iOS capture: the phone lost its port: {e:#}");
+                self.phones.remove(&udid);
+            }
+        }
+    }
+
+    /// Replace the file with this copy; the caller holds the lock.
+    fn write(&mut self) -> Result<()> {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         }
         let tmp = self.path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
+        std::fs::write(&tmp, serde_json::to_vec_pretty(&*self)?)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
         }
         std::fs::rename(&tmp, &self.path)
-            .with_context(|| format!("writing {}", self.path.display()))
+            .with_context(|| format!("writing {}", self.path.display()))?;
+        self.seen = file_stamp(&self.path);
+        Ok(())
     }
+}
+
+// ── What this Node offers ───────────────────────────────────────────────────────────────────────
+
+/// Phones this Node captures now: set up against its CA, with its PAC server and their own port
+/// serving. Kept by `ios_listener::serve`, read by the capabilities the Hub is sent.
+static SET_UP: Mutex<std::collections::BTreeSet<String>> =
+    Mutex::new(std::collections::BTreeSet::new());
+
+/// Counts changes to `SET_UP`, so the Hub connection re-sends the inventory.
+static CHANGES: std::sync::LazyLock<tokio::sync::watch::Sender<u64>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::channel(0).0);
+
+/// Whether `udid` is offered for network capture.
+pub fn is_set_up(udid: &str) -> bool {
+    SET_UP.lock().unwrap().contains(udid)
+}
+
+/// Record whether `udid` is offered; a change is announced on [`changes`].
+pub fn note_set_up(udid: &str, set_up: bool) {
+    let changed = {
+        let mut all = SET_UP.lock().unwrap();
+        if set_up {
+            all.insert(udid.to_string())
+        } else {
+            all.remove(udid)
+        }
+    };
+    if changed {
+        CHANGES.send_modify(|n| *n = n.wrapping_add(1));
+    }
+}
+
+/// Changes whenever a phone becomes offered or stops being.
+pub fn changes() -> tokio::sync::watch::Receiver<u64> {
+    CHANGES.subscribe()
+}
+
+// ── Setup command ───────────────────────────────────────────────────────────────────────────────
+
+/// Letters, digits and dashes: a udid names a file and a URL path.
+pub fn valid_udid(udid: &str) -> bool {
+    (1..=64).contains(&udid.len()) && udid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+/// A UUID (RFC 4122 layout) fixed by the CA, so installing the profile again replaces it.
+fn stable_uuid(ca_sha256: &str, role: &str) -> String {
+    let digest = Sha256::digest(format!("xenon-capture-ca:{ca_sha256}:{role}"));
+    let mut b = [0u8; 16];
+    b.copy_from_slice(&digest[..16]);
+    b[6] = (b[6] & 0x0f) | 0x50;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let h = hex(&b).to_ascii_uppercase();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..]
+    )
+}
+
+/// The capture CA as an iOS configuration profile: one certificate payload and nothing else (no
+/// Wi-Fi, which would need the network's password in a file; no proxy, set by hand once).
+pub fn mobileconfig(ca_der: &[u8], ca_sha256: &str, node_name: &str) -> String {
+    use plist::{Dictionary, Value};
+    // A reverse-DNS identifier: anything else in the Node's name becomes a dash.
+    let node: String = node_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '.' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let identifier = format!("dev.xenon.capture-ca.{node}");
+    let mut cert = Dictionary::new();
+    cert.insert(
+        "PayloadCertificateFileName".into(),
+        "xenon-capture-ca.cer".into(),
+    );
+    cert.insert("PayloadContent".into(), Value::Data(ca_der.to_vec()));
+    cert.insert("PayloadDisplayName".into(), "Xenon capture CA".into());
+    cert.insert(
+        "PayloadIdentifier".into(),
+        format!("{identifier}.certificate").into(),
+    );
+    cert.insert("PayloadType".into(), "com.apple.security.root".into());
+    cert.insert(
+        "PayloadUUID".into(),
+        stable_uuid(ca_sha256, "certificate").into(),
+    );
+    cert.insert("PayloadVersion".into(), 1.into());
+    let mut profile = Dictionary::new();
+    profile.insert(
+        "PayloadContent".into(),
+        Value::Array(vec![Value::Dictionary(cert)]),
+    );
+    profile.insert(
+        "PayloadDescription".into(),
+        format!(
+            "Lets the Xenon Node {node_name} read the HTTPS traffic of test sessions that ask for network capture."
+        )
+        .into(),
+    );
+    profile.insert(
+        "PayloadDisplayName".into(),
+        format!("Xenon capture CA ({node_name})").into(),
+    );
+    profile.insert("PayloadIdentifier".into(), identifier.into());
+    profile.insert("PayloadRemovalDisallowed".into(), false.into());
+    profile.insert("PayloadType".into(), "Configuration".into());
+    profile.insert(
+        "PayloadUUID".into(),
+        stable_uuid(ca_sha256, "profile").into(),
+    );
+    profile.insert("PayloadVersion".into(), 1.into());
+    let mut out = Vec::new();
+    Value::Dictionary(profile)
+        .to_writer_xml(&mut out)
+        .expect("a plist of strings and data writes");
+    String::from_utf8(out).expect("XML plist is UTF-8")
+}
+
+/// `xenon-node ios-capture-setup`: write the CA profile to `out_dir`, record the phone as set up
+/// again (not set up until it fetches its PAC file), and return what to tell the person.
+pub fn run_setup(
+    state_path: &Path,
+    node_name: &str,
+    config: &IosProxyConfig,
+    proxy_host: &str,
+    udid: &str,
+    out_dir: &Path,
+) -> Result<String> {
+    if !valid_udid(udid) {
+        bail!("{udid:?} is not an iPhone udid (letters, digits and dashes)");
+    }
+    let ca = CaptureCa::load_or_create(state_path)?;
+    let hash = ca_sha256(&ca);
+    std::fs::create_dir_all(out_dir).with_context(|| format!("creating {}", out_dir.display()))?;
+    let profile = std::path::absolute(out_dir.join(format!("{udid}-capture-ca.mobileconfig")))?;
+    std::fs::write(&profile, mobileconfig(ca.cert_der(), &hash, node_name))
+        .with_context(|| format!("writing {}", profile.display()))?;
+    let port = Registry::reset_on_disk(
+        &Registry::path_for(state_path),
+        config.ports.clone(),
+        udid,
+        &hash,
+    )?;
+    let pac = format!("http://{proxy_host}:{}/ios/{udid}.pac", config.pac_port);
+    Ok(format!(
+        "iPhone {udid}: capture port {port}.
+PAC URL:    {pac}
+CA profile: {profile}
+
+On the phone, once:
+  1. Join a Wi-Fi network from which this Mac ({proxy_host}) is reachable.
+  2. Settings > Wi-Fi > (i) next to that network > Configure Proxy > Automatic, URL:
+     {pac}
+  3. Install the CA profile (AirDrop or mail it to the phone, then Settings > General >
+     VPN & Device Management), then turn on full trust for \"Xenon capture CA\" in
+     Settings > General > About > Certificate Trust Settings.
+  4. Recommended: cellular data off (or no SIM), and Auto-Join on for that Wi-Fi.
+
+The phone is offered for network capture once it fetches its PAC file from this Node while the
+Node runs (turn its Wi-Fi off and on). Any earlier setup of this phone is cleared. A phone moved
+to another Node is set up again there.
+",
+        profile = profile.display()
+    ))
 }
 
 // ── PAC file ────────────────────────────────────────────────────────────────────────────────────
@@ -509,19 +882,27 @@ pub fn proxy_host_from(local_host_name: Option<&str>, hostname: Option<&str>) ->
 const PAC_READ_LIMIT: usize = 8 * 1024;
 const PAC_READ_TIMEOUT: StdDuration = StdDuration::from_secs(5);
 
-/// Serve `/ios/<udid>.pac` on `bind:pac_port` for the phones in `allow`.
+/// Called on each PAC request before the phone is looked up and after its fetch is recorded: takes
+/// in a setup written by another process, and updates what this Node offers.
+pub type Refresh = Arc<dyn Fn() + Send + Sync>;
+
+/// Serve `/ios/<udid>.pac` on `bind:pac_port` for the phones in `allow`. Bound before it returns,
+/// so a port that is taken turns iOS capture off instead of leaving phones offered that cannot
+/// reach their PAC file.
 pub fn serve_pac(
     config: Arc<IosProxyConfig>,
     registry: Arc<Mutex<Registry>>,
     proxy_host: String,
-) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        let addr = SocketAddr::new(config.bind, config.pac_port);
-        match TcpListener::bind(addr).await {
-            Ok(listener) => serve_pac_on(listener, config, registry, proxy_host).await,
-            Err(e) => tracing::error!("iOS capture: PAC server cannot listen on {addr}: {e}"),
-        }
-    })
+    refresh: Refresh,
+) -> Result<JoinHandle<()>> {
+    let addr = SocketAddr::new(config.bind, config.pac_port);
+    let listener = std::net::TcpListener::bind(addr)
+        .with_context(|| format!("the PAC server cannot listen on {addr}"))?;
+    listener.set_nonblocking(true)?;
+    let listener = TcpListener::from_std(listener)?;
+    Ok(tokio::spawn(serve_pac_on(
+        listener, config, registry, proxy_host, refresh,
+    )))
 }
 
 pub async fn serve_pac_on(
@@ -529,6 +910,7 @@ pub async fn serve_pac_on(
     config: Arc<IosProxyConfig>,
     registry: Arc<Mutex<Registry>>,
     proxy_host: String,
+    refresh: Refresh,
 ) {
     while let Ok((stream, peer)) = listener.accept().await {
         let ip = peer.ip().to_canonical();
@@ -536,11 +918,16 @@ pub async fn serve_pac_on(
         if !config.allow.iter().any(|net| net.contains(&ip)) {
             continue;
         }
-        let (config, registry, proxy_host) = (config.clone(), registry.clone(), proxy_host.clone());
+        let (config, registry, proxy_host, refresh) = (
+            config.clone(),
+            registry.clone(),
+            proxy_host.clone(),
+            refresh.clone(),
+        );
         tokio::spawn(async move {
             let _ = tokio::time::timeout(
                 PAC_READ_TIMEOUT,
-                answer_pac(stream, ip, &config, &registry, &proxy_host),
+                answer_pac(stream, ip, &config, &registry, &proxy_host, &refresh),
             )
             .await;
         });
@@ -553,6 +940,7 @@ async fn answer_pac(
     config: &IosProxyConfig,
     registry: &Mutex<Registry>,
     proxy_host: &str,
+    refresh: &Refresh,
 ) -> std::io::Result<()> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 1024];
@@ -575,7 +963,14 @@ async fn answer_pac(
             .and_then(|rest| rest.strip_suffix(".pac"));
         // Only a GET proves the phone's Wi-Fi proxy is set; a HEAD from anything is a probe.
         let record = method == "GET";
-        match udid.and_then(|udid| pac_reply(udid, from, config, registry, proxy_host, record)) {
+        // A phone set up since this Node last looked is known before it is answered.
+        refresh();
+        let reply =
+            udid.and_then(|udid| pac_reply(udid, from, config, registry, proxy_host, record));
+        if record && reply.is_some() {
+            refresh();
+        }
+        match reply {
             Some(pac) => ("200 OK", pac),
             None => ("404 Not Found", String::new()),
         }
@@ -995,6 +1390,7 @@ console.log(JSON.stringify(hosts.map((h) => f('http://x/', h))));
             config,
             registry.clone(),
             MAC.to_string(),
+            Arc::new(|| {}),
         ));
         (addr, registry, dir)
     }
@@ -1067,6 +1463,252 @@ console.log(JSON.stringify(hosts.map((h) => f('http://x/', h))));
             .unwrap()
             .pac_seen_at
             .is_none());
+    }
+
+    #[test]
+    fn ca_sha256_is_the_same_on_every_start() {
+        // The setup command and the Node are separate processes, and the Node restarts: both
+        // must name one CA by one hash, though its certificate is signed afresh each time.
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("node.json");
+        let first = CaptureCa::load_or_create(&state).unwrap();
+        let again = CaptureCa::load_or_create(&state).unwrap();
+        assert_eq!(ca_sha256(&first), ca_sha256(&again));
+        let other = CaptureCa::load_or_create(&dir.path().join("other.json")).unwrap();
+        assert_ne!(ca_sha256(&first), ca_sha256(&other));
+    }
+
+    // ── Setup and the running Node ───────────────────────────────────────────────────────────
+
+    fn ca() -> Arc<CaptureCa> {
+        let dir = tempfile::tempdir().unwrap();
+        CaptureCa::load_or_create(&dir.path().join("node.json")).unwrap()
+    }
+
+    #[test]
+    fn mobileconfig_carries_only_the_ca() {
+        let ca = ca();
+        let text = mobileconfig(ca.cert_der(), &ca_sha256(&ca), "lab-mac");
+        let profile = plist::Value::from_reader_xml(text.as_bytes()).unwrap();
+        let profile = profile.as_dictionary().unwrap();
+        assert_eq!(
+            profile.get("PayloadType").and_then(|v| v.as_string()),
+            Some("Configuration")
+        );
+        assert_eq!(
+            profile.get("PayloadIdentifier").and_then(|v| v.as_string()),
+            Some("dev.xenon.capture-ca.lab-mac")
+        );
+        let payloads = profile.get("PayloadContent").unwrap().as_array().unwrap();
+        assert_eq!(payloads.len(), 1, "one payload, no Wi-Fi or proxy");
+        let payload = payloads[0].as_dictionary().unwrap();
+        assert_eq!(
+            payload.get("PayloadType").and_then(|v| v.as_string()),
+            Some("com.apple.security.root")
+        );
+        assert_eq!(
+            payload.get("PayloadContent").and_then(|v| v.as_data()),
+            Some(ca.cert_der())
+        );
+        assert!(!text.contains("com.apple.wifi") && !text.contains("Proxy"));
+    }
+
+    #[test]
+    fn mobileconfig_uuid_is_stable_for_one_ca() {
+        let uuids = |text: String| -> Vec<String> {
+            let profile = plist::Value::from_reader_xml(text.as_bytes()).unwrap();
+            let profile = profile.as_dictionary().unwrap().clone();
+            let payload = profile.get("PayloadContent").unwrap().as_array().unwrap()[0]
+                .as_dictionary()
+                .unwrap()
+                .clone();
+            [profile, payload]
+                .iter()
+                .map(|d| {
+                    d.get("PayloadUUID")
+                        .unwrap()
+                        .as_string()
+                        .unwrap()
+                        .to_string()
+                })
+                .collect()
+        };
+        let (a, b) = (ca(), ca());
+        let first = uuids(mobileconfig(a.cert_der(), &ca_sha256(&a), "n"));
+        // Reinstalling the profile replaces it: the same UUIDs for the same CA.
+        assert_eq!(
+            first,
+            uuids(mobileconfig(a.cert_der(), &ca_sha256(&a), "n"))
+        );
+        assert_ne!(
+            first,
+            uuids(mobileconfig(b.cert_der(), &ca_sha256(&b), "n"))
+        );
+        assert_ne!(first[0], first[1]);
+        for uuid in &first {
+            assert_eq!(uuid.len(), 36, "{uuid}");
+            assert_eq!(uuid.matches('-').count(), 4, "{uuid}");
+        }
+    }
+
+    #[test]
+    fn a_save_keeps_a_setup_written_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.ios-proxy.json");
+        // The running Node's view, loaded at start.
+        let mut node = Registry::load(&path).unwrap();
+        node.reset("A", "ca");
+        node.save().unwrap();
+        // The setup command, another process, sets up B.
+        let b_port = Registry::reset_on_disk(&path, DEFAULT_PORTS, "B", "ca").unwrap();
+        // The Node records A's fetch and saves: B survives, and the Node now knows it.
+        node.pac_served("A", "192.168.1.50".parse().unwrap(), now());
+        node.save().unwrap();
+        assert_eq!(node.phone("B").map(|p| p.port), Some(b_port));
+        let disk = Registry::load(&path).unwrap();
+        assert!(disk.is_set_up("A", "ca"));
+        assert_eq!(disk.phone("B").map(|p| p.port), Some(b_port));
+        assert_ne!(disk.phone("A").unwrap().port, b_port);
+    }
+
+    #[test]
+    fn a_setup_again_is_not_undone_by_the_nodes_older_proof() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.ios-proxy.json");
+        let mut node = Registry::load(&path).unwrap();
+        node.reset("A", "old-ca");
+        node.pac_served("A", "192.168.1.50".parse().unwrap(), Utc::now());
+        node.save().unwrap();
+        let port = node.phone("A").unwrap().port;
+        // Set up again, against a new CA, while the Node still holds the old proof.
+        std::thread::sleep(StdDuration::from_millis(5));
+        assert_eq!(
+            Registry::reset_on_disk(&path, DEFAULT_PORTS, "A", "new-ca").unwrap(),
+            port
+        );
+        node.save().unwrap();
+        assert!(!node.is_set_up("A", "old-ca") && !node.is_set_up("A", "new-ca"));
+        let disk = Registry::load(&path).unwrap();
+        assert_eq!(disk.phone("A").unwrap().ca_sha256, "new-ca");
+        assert_eq!(disk.phone("A").unwrap().pac_seen_at, None);
+        // The phone fetching its PAC after the setup is proof again.
+        node.pac_served("A", "192.168.1.50".parse().unwrap(), Utc::now());
+        node.save().unwrap();
+        assert!(Registry::load(&path).unwrap().is_set_up("A", "new-ca"));
+    }
+
+    #[test]
+    fn a_fetch_after_the_setup_counts_though_the_node_saves_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.ios-proxy.json");
+        let mut node = Registry::load(&path).unwrap();
+        Registry::reset_on_disk(&path, DEFAULT_PORTS, "A", "ca").unwrap();
+        assert!(node.reload_if_changed().unwrap());
+        node.pac_served("A", "192.168.1.50".parse().unwrap(), Utc::now());
+        node.save().unwrap();
+        // The setup's own copy on disk (no proof) does not wipe the Node's later proof.
+        assert!(node.is_set_up("A", "ca"));
+        assert!(Registry::load(&path).unwrap().is_set_up("A", "ca"));
+    }
+
+    #[test]
+    fn the_node_reloads_only_when_the_file_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.ios-proxy.json");
+        let mut node = Registry::load(&path).unwrap();
+        assert!(!node.reload_if_changed().unwrap());
+        Registry::reset_on_disk(&path, DEFAULT_PORTS, "B", "ca").unwrap();
+        assert!(node.reload_if_changed().unwrap());
+        assert!(node.phone("B").is_some());
+        assert!(!node.reload_if_changed().unwrap());
+        // Its own save is not a change to reload.
+        node.reset("C", "ca");
+        node.save().unwrap();
+        assert!(!node.reload_if_changed().unwrap());
+    }
+
+    #[test]
+    fn a_pruned_phone_stays_pruned_after_a_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.ios-proxy.json");
+        let mut first = Registry::load(&path).unwrap();
+        first.reset("old", "ca");
+        first.pac_served(
+            "old",
+            "192.168.1.50".parse().unwrap(),
+            now() - Duration::days(40),
+        );
+        first.save().unwrap();
+        let mut node = Registry::load(&path).unwrap();
+        node.prune(now());
+        node.save().unwrap();
+        assert!(Registry::load(&path).unwrap().phone("old").is_none());
+        // Set up again later: back.
+        Registry::reset_on_disk(&path, DEFAULT_PORTS, "old", "ca").unwrap();
+        node.save().unwrap();
+        assert!(node.phone("old").is_some());
+    }
+
+    #[test]
+    fn setup_on_disk_names_no_port_outside_the_range() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.ios-proxy.json");
+        Registry::reset_on_disk(&path, 20000..=20000, "A", "ca").unwrap();
+        assert!(Registry::reset_on_disk(&path, 20000..=20000, "B", "ca").is_err());
+    }
+
+    #[test]
+    fn udids_are_checked_before_they_name_a_file_or_url() {
+        assert!(valid_udid("00008150-000A1B2C3D4E001C"));
+        assert!(valid_udid("1d4f0c5e3b2a69788c9b0e1f2a3b4c5d6e7f8091"));
+        for bad in ["", "../x", "a/b", "a b", "a.pac", &"x".repeat(65)] {
+            assert!(!valid_udid(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_setup_command_writes_the_profile_and_records_the_phone() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("node-lab.json");
+        let out = dir.path().join("out");
+        let config = IosProxyConfig {
+            bind: "192.168.1.10".parse().unwrap(),
+            allow: vec!["192.168.1.0/24".parse().unwrap()],
+            ports: 19100..=19199,
+            pac_port: 19099,
+            allow_private: true,
+        };
+        let udid = "00008150-000A1B2C3D4E001C";
+        let text = run_setup(&state, "lab", &config, "lab-mac.local", udid, &out).unwrap();
+        let profile = out.join(format!("{udid}-capture-ca.mobileconfig"));
+        assert!(profile.is_file());
+        assert!(text.contains("19100"), "{text}");
+        assert!(
+            text.contains(&format!("http://lab-mac.local:19099/ios/{udid}.pac")),
+            "{text}"
+        );
+        assert!(text.contains(&profile.display().to_string()), "{text}");
+        let ca = CaptureCa::load_or_create(&state).unwrap();
+        let registry = Registry::load(&Registry::path_for(&state)).unwrap();
+        let phone = registry.phone(udid).unwrap();
+        assert_eq!(
+            (phone.port, phone.ca_sha256.as_str()),
+            (19100, ca_sha256(&ca).as_str())
+        );
+        assert!(!registry.is_set_up(udid, &ca_sha256(&ca)));
+        assert!(run_setup(&state, "lab", &config, "lab-mac.local", "../x", &out).is_err());
+    }
+
+    #[test]
+    fn the_snapshot_lists_only_what_was_noted() {
+        let mut changes = changes();
+        let before = *changes.borrow_and_update();
+        assert!(!is_set_up("SNAP-1"));
+        note_set_up("SNAP-1", true);
+        assert!(is_set_up("SNAP-1"));
+        assert!(changes.has_changed().unwrap() || *changes.borrow() != before);
+        note_set_up("SNAP-1", false);
+        assert!(!is_set_up("SNAP-1"));
     }
 
     #[test]

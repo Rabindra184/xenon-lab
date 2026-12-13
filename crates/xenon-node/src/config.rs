@@ -64,20 +64,8 @@ pub struct Config {
 impl Config {
     pub fn from_env() -> Result<Self> {
         let hub = std::env::var("XENON_HUB_URL").context("XENON_HUB_URL is required")?;
-        let name = match std::env::var("XENON_NODE_NAME") {
-            Ok(name) if !name.is_empty() => name,
-            _ => hostname()?,
-        };
-        let state_path = match std::env::var("XENON_NODE_STATE") {
-            Ok(path) if !path.is_empty() => PathBuf::from(path),
-            _ => {
-                let home =
-                    std::env::var("HOME").context("HOME is not set; set XENON_NODE_STATE")?;
-                PathBuf::from(home)
-                    .join(".xenon")
-                    .join(format!("node-{name}.json"))
-            }
-        };
+        let name = node_name()?;
+        let state_path = state_path(&name)?;
         let hub_url = node_endpoint(&hub)?;
         let tls = if hub_url.starts_with("wss://") {
             let (cert, key) = identity_paths(&state_path);
@@ -146,6 +134,28 @@ impl Config {
             }),
             ios_proxy: crate::ios_proxy::parse_config(|name| std::env::var(name).ok())?,
         })
+    }
+}
+
+/// `XENON_NODE_NAME`, else the host name.
+pub fn node_name() -> Result<String> {
+    match std::env::var("XENON_NODE_NAME") {
+        Ok(name) if !name.is_empty() => Ok(name),
+        _ => hostname(),
+    }
+}
+
+/// `XENON_NODE_STATE`, else `~/.xenon/node-<name>.json`: also where the setup command finds the
+/// Node's capture CA and phone record, so it needs no Hub.
+pub fn state_path(name: &str) -> Result<PathBuf> {
+    match std::env::var("XENON_NODE_STATE") {
+        Ok(path) if !path.is_empty() => Ok(PathBuf::from(path)),
+        _ => {
+            let home = std::env::var("HOME").context("HOME is not set; set XENON_NODE_STATE")?;
+            Ok(PathBuf::from(home)
+                .join(".xenon")
+                .join(format!("node-{name}.json")))
+        }
     }
 }
 

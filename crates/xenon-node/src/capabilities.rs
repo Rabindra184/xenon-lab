@@ -278,10 +278,15 @@ pub fn stamp(devices: Vec<ReportedDevice>, features: Features) -> Vec<ReportedDe
                         crate::network_profile::capabilities_of(d.platform, &d.udid, &d.os_version)
                             .iter(),
                     )
-                    // Capture points the phone's proxy over adb: Android only (docs/adr/0034).
+                    // Capture points an Android phone's proxy over adb (docs/adr/0034); a real
+                    // iPhone's Wi-Fi proxy is set once by hand, so only one set up against this
+                    // Node, with its proxies serving, is offered (`ios_proxy`).
                     .chain(
-                        (d.platform == xenon_proto::Platform::Android)
-                            .then_some(&crate::capture::CAPABILITY),
+                        (d.platform == xenon_proto::Platform::Android
+                            || (d.platform == xenon_proto::Platform::Ios
+                                && !crate::simulator::is_simulator(&d.udid)
+                                && crate::ios_proxy::is_set_up(&d.udid)))
+                        .then_some(&crate::capture::CAPABILITY),
                     )
                     // An emulator the Node can put its capture CA on (probed at attach).
                     .chain(
@@ -469,6 +474,51 @@ mod tests {
                 "device.locale"
             ]
         );
+    }
+
+    fn device_on(udid: &str, platform: Platform) -> ReportedDevice {
+        serde_json::from_value(serde_json::json!({
+            "udid": udid,
+            "platform": platform,
+            "os_version": "18.0",
+            "ready": true,
+        }))
+        .unwrap()
+    }
+
+    fn lists_capture(udid: &str, platform: Platform) -> bool {
+        stamp(vec![device_on(udid, platform)], ALL)[0]
+            .capabilities
+            .as_ref()
+            .unwrap()
+            .contains(&crate::capture::CAPABILITY.to_string())
+    }
+
+    #[test]
+    fn iphone_set_up_lists_network_capture() {
+        crate::ios_proxy::note_set_up("CAP-IPHONE-1", true);
+        assert!(lists_capture("CAP-IPHONE-1", Platform::Ios));
+        crate::ios_proxy::note_set_up("CAP-IPHONE-1", false);
+        assert!(!lists_capture("CAP-IPHONE-1", Platform::Ios));
+    }
+
+    #[test]
+    fn iphone_not_set_up_does_not() {
+        assert!(!lists_capture("CAP-IPHONE-2", Platform::Ios));
+    }
+
+    #[test]
+    fn simulator_never_lists_network_capture() {
+        crate::simulator::mark_for_test("CAP-SIM-1");
+        crate::ios_proxy::note_set_up("CAP-SIM-1", true);
+        assert!(!lists_capture("CAP-SIM-1", Platform::Ios));
+        crate::ios_proxy::note_set_up("CAP-SIM-1", false);
+    }
+
+    #[test]
+    fn android_unchanged() {
+        assert!(lists_capture("CAP-ANDROID-1", Platform::Android));
+        assert!(lists_capture("emulator-5920", Platform::Android));
     }
 
     #[test]

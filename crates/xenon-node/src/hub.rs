@@ -79,6 +79,9 @@ pub struct Agent {
     profiles: Arc<NetworkProfiles>,
     /// This Node's network capture CA (docs/adr/0034); None when it could not be made.
     capture_ca: Option<Arc<crate::capture::CaptureCa>>,
+    /// iPhone capture (`ios_listener`): refreshed with the heartbeat, so a phone set up while the
+    /// Node runs is taken in. None when it is off.
+    ios_capture: Option<Arc<crate::ios_listener::Served>>,
 }
 
 /// The newest health sample, if this connection has not sent it yet.
@@ -151,7 +154,9 @@ impl Agent {
         })
         .with_network(network.clone())
         .with_book(book.clone());
+        let mut ios_capture = None;
         if let (Some(ca), Some(client)) = (capture_ca.clone(), capture_client) {
+            let ca_sha256 = crate::ios_proxy::ca_sha256(&ca);
             automation = automation.with_capture(ca, client);
             // iPhones are captured through their own proxy ports, set up once (ios_proxy.rs).
             // Off without a configuration; a failure here leaves iPhones uncapturable, never
@@ -160,12 +165,20 @@ impl Agent {
                 match crate::ios_proxy::proxy_host() {
                     None => warn!("iOS capture is off: this machine has no name phones can reach"),
                     Some(host) => {
-                        match crate::ios_listener::serve(ios, &config.state_path, host, Utc::now())
-                        {
-                            // The PAC server runs for the life of the process.
+                        match crate::ios_listener::serve(
+                            ios,
+                            &config.state_path,
+                            host,
+                            &ca_sha256,
+                            Utc::now(),
+                        ) {
+                            // The PAC server runs as long as the Agent.
                             Ok(served) => {
-                                automation =
-                                    automation.with_ios_capture(served.proxies, served.registry);
+                                automation = automation.with_ios_capture(
+                                    served.proxies.clone(),
+                                    served.registry.clone(),
+                                );
+                                ios_capture = Some(Arc::new(served));
                             }
                             Err(e) => warn!("iOS capture is off: {e:#}"),
                         }
@@ -276,6 +289,7 @@ impl Agent {
             clipboard,
             profiles,
             capture_ca,
+            ios_capture,
         })
     }
 
@@ -467,6 +481,13 @@ impl Agent {
         seq: &mut u64,
         heartbeat_ms: u64,
     ) -> Result<()> {
+        // Phones newly offered for iOS capture, or no longer (`ios_proxy::is_set_up`): watched
+        // from before the first inventory, so no change falls between.
+        let mut ios_offer = crate::ios_proxy::changes();
+        ios_offer.borrow_and_update();
+        if let Some(ios) = &self.ios_capture {
+            ios.refresh();
+        }
         let devices =
             capabilities::stamp(self.inventory.borrow_and_update().clone(), self.features);
         send(sink, seq, Body::NodeInventory(NodeInventory { devices })).await?;
@@ -484,10 +505,13 @@ impl Agent {
         heartbeat.tick().await; // the first tick is immediate
                                 // The sample last sent on this connection: a new Hub connection gets the newest again.
         let mut sent_sample: Option<String> = None;
-
         loop {
             tokio::select! {
                 _ = heartbeat.tick() => {
+                    // A phone set up (or set up again) by the setup command while the Node runs.
+                    if let Some(ios) = &self.ios_capture {
+                        ios.refresh();
+                    }
                     let health = fresh_sample(&self.health, &mut sent_sample);
                     send(sink, seq, Body::NodeHeartbeat(NodeHeartbeat { health })).await?
                 }
@@ -495,6 +519,11 @@ impl Agent {
                     changed.map_err(|_| anyhow!("device discovery stopped"))?;
                     let devices = capabilities::stamp(self.inventory.borrow_and_update().clone(), self.features);
                     info!(devices = devices.len(), ready = devices.iter().filter(|d| d.ready).count(), "inventory changed");
+                    send(sink, seq, Body::NodeInventory(NodeInventory { devices })).await?;
+                }
+                Ok(()) = ios_offer.changed() => {
+                    ios_offer.borrow_and_update();
+                    let devices = capabilities::stamp(self.inventory.borrow().clone(), self.features);
                     send(sink, seq, Body::NodeInventory(NodeInventory { devices })).await?;
                 }
                 Some(result) = results_rx.recv() => {

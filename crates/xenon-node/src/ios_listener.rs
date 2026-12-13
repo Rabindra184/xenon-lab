@@ -16,7 +16,7 @@ use http_body_util::{combinators::BoxBody, BodyExt, Empty, Full};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::convert::Infallible;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -199,11 +199,13 @@ impl PhoneProxies {
 }
 
 /// iPhone capture on this Node: the phones' record (phones gone 30 days forgotten, and saved),
-/// a listener per phone, and the PAC server naming `proxy_host`.
+/// a listener per phone, and the PAC server naming `proxy_host`. An error (the PAC port taken)
+/// leaves iOS capture off: no phone is offered that could not reach its PAC file.
 pub fn serve(
     config: IosProxyConfig,
     state_path: &std::path::Path,
     proxy_host: String,
+    ca_sha256: &str,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<Served> {
     let mut registry =
@@ -213,23 +215,138 @@ pub fn serve(
         // A pruned phone not saved comes back at the next start, and is pruned again then.
         tracing::warn!("iOS capture: cannot save the phone record: {e:#}");
     }
+    for udid in stale_ca(&registry, ca_sha256) {
+        tracing::warn!(
+            "iPhone {udid} was set up with an older capture CA; run xenon-node ios-capture-setup --udid {udid} and trust the new profile"
+        );
+    }
     let registry = Arc::new(Mutex::new(registry));
     let config = Arc::new(config);
     let proxies = PhoneProxies::start(config.clone(), registry.clone());
-    let pac = crate::ios_proxy::serve_pac(config, registry.clone(), proxy_host);
+    let offer = Arc::new(Offer {
+        proxies: proxies.clone(),
+        registry: registry.clone(),
+        ca_sha256: ca_sha256.to_string(),
+        offered: Mutex::new(BTreeSet::new()),
+        unbound: Mutex::new(HashSet::new()),
+    });
+    let refresh: crate::ios_proxy::Refresh = {
+        let offer = offer.clone();
+        Arc::new(move || offer.refresh())
+    };
+    let pac = crate::ios_proxy::serve_pac(config, registry.clone(), proxy_host, refresh)?;
+    offer.refresh();
     Ok(Served {
         proxies,
         registry,
         pac,
+        offer,
     })
 }
 
-/// What `serve` started.
+/// Phones on record that were set up against a CA other than `ca_sha256`.
+fn stale_ca(registry: &Registry, ca_sha256: &str) -> Vec<String> {
+    registry
+        .udids()
+        .into_iter()
+        .filter(|udid| {
+            registry
+                .phone(udid)
+                .is_some_and(|p| !p.ca_sha256.is_empty() && p.ca_sha256 != ca_sha256)
+        })
+        .collect()
+}
+
+/// What `serve` started. Dropped, the PAC server stops and no phone is offered.
 pub struct Served {
     pub proxies: Arc<PhoneProxies>,
     pub registry: Arc<Mutex<Registry>>,
-    /// The PAC server's task.
-    pub pac: JoinHandle<()>,
+    pac: JoinHandle<()>,
+    offer: Arc<Offer>,
+}
+
+impl Served {
+    /// Take in phones set up since (the setup command is another process), serve their ports,
+    /// and update which phones are offered. Cheap when the record did not change.
+    pub fn refresh(&self) {
+        self.offer.refresh();
+    }
+}
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        self.pac.abort();
+        self.offer.withdraw();
+    }
+}
+
+/// Keeps `ios_proxy::is_set_up` true exactly for the phones this Node can capture.
+struct Offer {
+    proxies: Arc<PhoneProxies>,
+    registry: Arc<Mutex<Registry>>,
+    ca_sha256: String,
+    /// The phones this Node marked offered: its own to withdraw.
+    offered: Mutex<BTreeSet<String>>,
+    /// Phones whose port could not be bound, warned about once until it binds.
+    unbound: Mutex<HashSet<String>>,
+}
+
+impl Offer {
+    fn refresh(&self) {
+        // One refresh at a time, so two never publish each other's stale view.
+        let mut offered = self.offered.lock().unwrap();
+        let udids = {
+            let mut registry = self.registry.lock().unwrap();
+            if let Err(e) = registry.reload_if_changed() {
+                tracing::warn!("iOS capture: cannot read the phone record: {e:#}");
+            }
+            registry.udids()
+        };
+        for udid in &udids {
+            let bound = match self.proxies.ensure(udid) {
+                Ok(_) => {
+                    self.unbound.lock().unwrap().remove(udid);
+                    true
+                }
+                Err(e) => {
+                    if self.unbound.lock().unwrap().insert(udid.clone()) {
+                        tracing::warn!(
+                            udid,
+                            "iOS capture: the phone's proxy port is not served: {e:#}"
+                        );
+                    }
+                    false
+                }
+            };
+            let set_up = bound
+                && self
+                    .registry
+                    .lock()
+                    .unwrap()
+                    .is_set_up(udid, &self.ca_sha256);
+            crate::ios_proxy::note_set_up(udid, set_up);
+            if set_up {
+                offered.insert(udid.clone());
+            } else {
+                offered.remove(udid);
+            }
+        }
+        let gone: Vec<String> = offered
+            .iter()
+            .filter(|udid| !udids.contains(udid))
+            .cloned()
+            .collect();
+        for udid in gone {
+            crate::ios_proxy::note_set_up(&udid, false);
+            offered.remove(&udid);
+        }
+    }
+
+    fn withdraw(&self) {
+        for udid in std::mem::take(&mut *self.offered.lock().unwrap()) {
+            crate::ios_proxy::note_set_up(&udid, false);
+        }
+    }
 }
 
 /// How long a session's end waits, once its capture is closed, for what the capture was serving
@@ -1201,11 +1318,8 @@ mod tests {
         let mut config = (*config("127.0.0.0/8")).clone();
         config.ports = first..=first + 1;
         config.pac_port = pac_port;
-        let Served {
-            proxies,
-            registry,
-            pac,
-        } = serve(config, &state, "lab.local".into(), now).unwrap();
+        let served = serve(config, &state, "lab.local".into(), "ca", now).unwrap();
+        let registry = served.registry.clone();
         assert_eq!(registry.lock().unwrap().udids(), vec![UDID.to_string()]);
         let saved = Registry::load(&Registry::path_for(&state)).unwrap();
         assert_eq!(saved.udids(), vec![UDID.to_string()]);
@@ -1221,8 +1335,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert!(answered, "the PAC server is not listening");
-        pac.abort();
-        drop(proxies);
+        drop(served);
     }
 
     #[tokio::test]
@@ -1232,5 +1345,124 @@ mod tests {
         drop(proxies);
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(TcpStream::connect(("127.0.0.1", port)).await.is_err());
+    }
+
+    // ── Serving: what the Node offers ─────────────────────────────────────────────────────────
+
+    /// `serve`'s configuration on loopback: phones' ports from a fresh test range, its own PAC port.
+    fn serving(phones: u16) -> (IosProxyConfig, u16) {
+        let base = test_ports(phones + 1);
+        let config = IosProxyConfig {
+            bind: LOOPBACK,
+            allow: vec!["127.0.0.0/8".parse().unwrap()],
+            ports: base + 1..=base + phones,
+            pac_port: base,
+            allow_private: true,
+        };
+        (config, base)
+    }
+
+    async fn fetch_pac(port: u16, udid: &str) -> String {
+        let mut s = TcpStream::connect((LOOPBACK, port)).await.unwrap();
+        s.write_all(format!("GET /ios/{udid}.pac HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes())
+            .await
+            .unwrap();
+        let mut out = String::new();
+        let _ = s.read_to_string(&mut out).await;
+        out
+    }
+
+    #[tokio::test]
+    async fn a_pac_port_taken_turns_ios_capture_off() {
+        let (config, pac_port) = serving(1);
+        let _taken = std::net::TcpListener::bind((LOOPBACK, pac_port)).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("node.json");
+        let udid = "SERVE-PAC-TAKEN";
+        let path = Registry::path_for(&state);
+        Registry::reset_on_disk(&path, config.ports.clone(), udid, "ca").unwrap();
+        let mut r = Registry::load(&path).unwrap();
+        r.pac_served(udid, LOOPBACK, chrono::Utc::now());
+        r.save().unwrap();
+        assert!(serve(config, &state, "mac.local".into(), "ca", chrono::Utc::now()).is_err());
+        assert!(!crate::ios_proxy::is_set_up(udid));
+    }
+
+    #[tokio::test]
+    async fn a_phone_whose_port_cannot_be_bound_is_not_offered() {
+        let (config, _) = serving(1);
+        let phone_port = *config.ports.start();
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("node.json");
+        let udid = "SERVE-PORT-TAKEN";
+        let path = Registry::path_for(&state);
+        Registry::reset_on_disk(&path, config.ports.clone(), udid, "ca").unwrap();
+        let mut r = Registry::load(&path).unwrap();
+        r.pac_served(udid, LOOPBACK, chrono::Utc::now());
+        r.save().unwrap();
+        let taken = std::net::TcpListener::bind((LOOPBACK, phone_port)).unwrap();
+        let served = serve(config, &state, "mac.local".into(), "ca", chrono::Utc::now()).unwrap();
+        assert!(!crate::ios_proxy::is_set_up(udid));
+        // Freed, the next refresh binds it and offers the phone.
+        drop(taken);
+        served.refresh();
+        assert!(crate::ios_proxy::is_set_up(udid));
+        // A Node that stops serving offers nothing.
+        drop(served);
+        assert!(!crate::ios_proxy::is_set_up(udid));
+    }
+
+    #[tokio::test]
+    async fn a_phone_set_up_while_the_node_runs_is_served_and_offered() {
+        let (config, pac_port) = serving(2);
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("node.json");
+        let udid = "SERVE-LATE-SETUP";
+        let served = serve(
+            config.clone(),
+            &state,
+            "mac.local".into(),
+            "ca",
+            chrono::Utc::now(),
+        )
+        .unwrap();
+        assert!(!crate::ios_proxy::is_set_up(udid));
+        // The setup command, another process, while the Node runs.
+        let port = Registry::reset_on_disk(
+            &Registry::path_for(&state),
+            config.ports.clone(),
+            udid,
+            "ca",
+        )
+        .unwrap();
+        // The phone fetches its PAC: the Node reloads, serves it and binds the phone's port.
+        let reply = fetch_pac(pac_port, udid).await;
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+        assert!(
+            reply.contains(&format!("PROXY mac.local:{port}; DIRECT")),
+            "{reply}"
+        );
+        assert!(crate::ios_proxy::is_set_up(udid));
+        assert!(TcpStream::connect((LOOPBACK, port)).await.is_ok());
+        // Set up against another CA, the phone is not offered by this Node.
+        Registry::reset_on_disk(
+            &Registry::path_for(&state),
+            config.ports.clone(),
+            udid,
+            "other",
+        )
+        .unwrap();
+        served.refresh();
+        assert!(!crate::ios_proxy::is_set_up(udid));
+    }
+
+    #[test]
+    fn phones_set_up_with_another_ca_are_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = Registry::load(&dir.path().join("r.json")).unwrap();
+        r.reset("OLD", "old-ca");
+        r.reset("NEW", "ca");
+        r.port_for("NEVER-SET-UP").unwrap();
+        assert_eq!(stale_ca(&r, "ca"), vec!["OLD".to_string()]);
     }
 }

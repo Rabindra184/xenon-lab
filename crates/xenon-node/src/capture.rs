@@ -353,6 +353,12 @@ impl CaptureCa {
         self.ca_der.as_ref()
     }
 
+    /// The CA's public key (SubjectPublicKeyInfo DER): the same on every start, unlike the
+    /// certificate, whose signature is made afresh each time.
+    pub fn public_key_der(&self) -> Vec<u8> {
+        self.ca_key.public_key_der()
+    }
+
     /// A TLS server config for `host`, with a certificate signed by this CA.
     pub fn server_config(&self, host: &str) -> Result<Arc<rustls::ServerConfig>> {
         if let Some(config) = self.leaves.lock().unwrap().get(host) {
