@@ -392,17 +392,21 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `capture {ca, reason?}` and the audit says `caInstalled`. A real iPhone is captured through a
   per-phone proxy set once on the phone (ADR-0034, amendment 2026-12-13;
   `crates/xenon-node/src/ios_proxy.rs`, `ios_listener.rs`): `XENON_IOS_CAPTURE_BIND` turns it on,
-  one port per phone, a PAC at `/ios/<udid>.pac` (Apple's services, the Mac mini, loopback and
-  link-local `DIRECT`; private hosts proxied; ends `; DIRECT`, fallback not yet measured on a
-  phone), `xenon-node ios-capture-setup --udid <udid>` (run as the Node's user with its
+  one port per phone, a PAC at `/ios/<udid>/<token>.pac` (the token, made by each setup, is a
+  secret in a URL like ADR-0030's two: never logged; a wrong one is 404; Apple's services, the
+  Mac mini's names and addresses, loopback and link-local `DIRECT`; private hosts proxied, and
+  with `_PRIVATE` off only private literals, plain names and `*.local` go `DIRECT`; ends
+  `; DIRECT`, fallback not yet measured on a phone), `xenon-node ios-capture-setup --udid <udid>` (run as the Node's user with its
   environment, after the Node has started once; works while it runs) writes the CA profile and
   the record. `network.capture` is listed only while the PAC server and the phone's port are up
   and the phone fetched its PAC under the current CA (key hash; the certificate is kept in
-  `<state>.capture-ca.pem`; records unserved 30 days are pruned). Idle traffic is passed through
-  untouched, never decrypted, recorded or logged; the Node's own addresses and loopback are
+  `<state>.capture-ca.pem`; records neither fetched nor used 30 days are pruned, use stamped at
+  most hourly). Idle traffic is passed through untouched, never decrypted, recorded or logged,
+  closed after 10 quiet minutes and capped at 256 connections per phone; the Node's own addresses and loopback are
   always refused, private ones dialled unless `_PRIVATE=0`. Attaching ends the phone's idle
   connections; the HAR says connections opened before are missing, or that nothing reached the
-  proxy. The Hub matches on `network.capture`; a simulator never lists it. Not built: HTTP/2 to the
+  proxy. The Hub matches on `network.capture`; a simulator never lists it; with no iPhone of the
+  organisation listing it an iOS capture is refused 400 at once. Not built: HTTP/2 to the
   phone, QUIC, cellular. The only
   other artifact route that serves bytes is `/log`: a `device_log`'s last 2 MiB as text, cut at a
   line, for the session page's log viewer (`web/src/screens/DeviceLogViewer.tsx`).
@@ -792,8 +796,9 @@ with a larger `XENON_RECORDING_MAX_SIZE`).
 Node-side extras: `XENON_IOS_CAPTURE_BIND` (the Mac mini's LAN address; unset, iPhone network
 capture is off) with `XENON_IOS_CAPTURE_ALLOW` (comma list of CIDRs or single addresses of the phones' network, required with
 `_BIND`), `XENON_IOS_CAPTURE_PORTS` (`19100-19199`, one port per phone),
-`XENON_IOS_CAPTURE_PAC_PORT` (19099) and `XENON_IOS_CAPTURE_PRIVATE` (on with `_BIND`; `0`
-sends private hosts `DIRECT` and refuses them); `XENON_SIMULATOR_APP_INSTALL=1` (library builds may be installed on this
+`XENON_IOS_CAPTURE_PAC_PORT` (19099) and `XENON_IOS_CAPTURE_PRIVATE` (on with `_BIND`; `0`,
+`false`, `off` or `no` sends private literals, plain names and `*.local` `DIRECT` and refuses
+private upstreams; any other word than those and `1`/`true`/`on`/`yes` stops the Node); `XENON_SIMULATOR_APP_INSTALL=1` (library builds may be installed on this
 Node's iOS simulators; off by default: a simulator app runs as the Node's macOS user, so run
 such a Node under a dedicated user, ADR-0039); `XENON_IOS_WDA_XCTESTRUN` (WebDriverAgent for iOS `/wd/hub` sessions, built by
 `native/ios-wda/build.sh`; unset, iOS sessions are refused) and `XENON_IPROXY`;
