@@ -1,6 +1,7 @@
 // The test's own log: every line it wrote with `xenon: debug`, read from the session's timeline,
 // with a search and a level filter, each line's time, level and the test it was written in.
 
+import { sessionClock } from '../sessionClock';
 import { useMemo, useState } from 'react';
 import { Btn, IconCopy, Input, IconSearch } from '../primitives';
 import { copyWithToast } from '../toast';
@@ -19,10 +20,7 @@ const LEVEL_COLOR: Partial<Record<TestLogLevel, string>> = {
   error: 'var(--state-error-text)',
 };
 
-const offset = (at: string, start: number) => {
-  const s = (Date.parse(at) - start) / 1000;
-  return `+${s < 100 ? s.toFixed(1) : Math.round(s)} s`;
-};
+const offset = (at: string, start: number) => sessionClock(at, start);
 
 /** A line as text, to paste into a ticket. */
 const asText = (l: TestLogLine, start: number) =>
@@ -66,7 +64,8 @@ export function TestLogViewer({
     }),
     [lines],
   );
-  const anyTest = lines.some((l) => l.testCase);
+  // The test's name on every line only says something when lines come from several tests.
+  const anyTest = new Set(lines.map((l) => l.testCase).filter(Boolean)).size > 1;
 
   const segment = (key: Filter, label: string) => (
     <button

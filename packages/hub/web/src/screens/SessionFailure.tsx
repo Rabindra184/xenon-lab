@@ -3,7 +3,15 @@
 
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import { FieldError, IconAlert, IconCheck, IconCopy, Menu, Skeleton } from '../primitives';
+import {
+  FieldError,
+  IconAlert,
+  IconCheck,
+  IconCopy,
+  IconMore,
+  Menu,
+  Skeleton,
+} from '../primitives';
 import { downloadBugReport, fetchSessionFailure, fetchSessionTestCases } from '../api';
 import type { SessionFailure as Failure, SessionTestCase, TimelineEntry } from '../types';
 import { CARD, sectionHead } from './SessionEvidence';
@@ -232,10 +240,16 @@ export function SessionFailure({
       {!data && !failure && <Skeleton height={20} />}
       {data && (
         <div
-          className={`grid gap-6 p-4 sm:p-5 ${shot ? 'md:grid-cols-[minmax(0,1fr)_168px]' : ''} ${CARD}`}
+          className={`grid gap-6 p-4 sm:p-5 ${shot ? 'md:grid-cols-[minmax(0,1fr)_220px]' : ''} ${CARD}`}
         >
           <div className="flex min-w-0 flex-col gap-5">
-            <div>
+            {/* An unrecognised category says nothing a reader can act on: the failed test and
+                command lead, and the category follows as the last, quiet line. */}
+            <div
+              className={
+                !known && (failedTests.length > 0 || firstFailed) ? 'order-last' : undefined
+              }
+            >
               <div className="min-w-0">
                 {label('Category')}
                 <p className="m-0 mt-0.5 flex flex-wrap items-baseline gap-x-2.5">
@@ -384,7 +398,14 @@ export function SessionFailure({
  * The bug report (docs/adr/0036) as one menu in the session's header: the whole session, or the
  * last 60 seconds. A failure to build it is said beside the menu.
  */
-export function BugReportMenu({ sessionId }: { sessionId: string }) {
+export function BugReportMenu({
+  sessionId,
+  compact = false,
+}: {
+  sessionId: string;
+  /** An icon-only "More actions" trigger, for a phone's header. */
+  compact?: boolean;
+}) {
   const [busy, setBusy] = useState<'full' | 'slice' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const run = (mode: 'full' | 'slice') => {
@@ -402,16 +423,17 @@ export function BugReportMenu({ sessionId }: { sessionId: string }) {
         </span>
       )}
       <Menu
-        label="Download report"
-        text={busy ? 'Building report…' : 'Download report'}
+        label={compact ? 'More actions' : 'Download report'}
+        icon={compact ? <IconMore size={16} /> : undefined}
+        text={compact ? undefined : busy ? 'Building report…' : 'Download report'}
         items={[
           {
-            label: 'Whole session',
+            label: compact ? 'Report: whole session' : 'Whole session',
             disabled: busy !== null,
             onSelect: () => run('full'),
           },
           {
-            label: 'Last 60 s',
+            label: compact ? 'Report: last 60 s' : 'Last 60 s',
             disabled: busy !== null,
             onSelect: () => run('slice'),
           },

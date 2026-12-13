@@ -11,6 +11,7 @@ import type {
   PerformanceVerdict,
   SessionMetrics,
 } from '../types';
+import { sessionClock } from '../sessionClock';
 import { CARD, sectionHead } from './SessionEvidence';
 
 const POLL_MS = 3_000;
@@ -24,12 +25,13 @@ type Series = {
   color: string;
 };
 
-// The app's own figures first: they are what a test changes.
+// The app's own figures first: they are what a test changes. Each line has its own hue, so the
+// app's CPU is never mistaken for the device's when the charts sit one above the other.
 const SERIES: Series[] = [
   { key: 'appCpu', label: 'App CPU', unit: '%', color: 'var(--chart-1)' },
   { key: 'appMemMb', label: 'App memory', unit: 'MB', color: 'var(--chart-2)' },
-  { key: 'deviceCpu', label: 'Device CPU', unit: '%', color: 'var(--chart-1)' },
-  { key: 'deviceMemMb', label: 'Device memory', unit: 'MB', color: 'var(--chart-2)' },
+  { key: 'deviceCpu', label: 'Device CPU', unit: '%', color: 'var(--chart-4)' },
+  { key: 'deviceMemMb', label: 'Device memory', unit: 'MB', color: 'var(--chart-3)' },
 ];
 
 const fmt = (v: number, unit: Unit) =>
@@ -43,16 +45,6 @@ const fmt = (v: number, unit: Unit) =>
 const tickText = (v: number, unit: Unit) =>
   unit === '%' ? `${v}%` : v >= 1024 ? `${+(v / 1024).toFixed(1)} GB` : `${v} MB`;
 
-const pad = (n: number) => String(n).padStart(2, '0');
-
-/** Time since the first sample, `m:ss` (or `h:mm:ss`). */
-const clock = (ms: number) => {
-  const s = Math.max(0, Math.round(ms / 1000));
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  return h ? `${h}:${pad(m)}:${pad(s % 60)}` : `${m}:${pad(s % 60)}`;
-};
-
 /** The smallest of 1, 2, 2.5 and 5 times a power of ten that is at least `raw`. */
 const niceStep = (raw: number) => {
   const base = 10 ** Math.floor(Math.log10(raw));
@@ -60,11 +52,11 @@ const niceStep = (raw: number) => {
 };
 
 /**
- * Ticks from zero to at least `top`: 0/50/100 for a share, else about three round steps (whole
- * gigabytes once memory passes 1 GB, so no tick reads 3.9 GB).
+ * Ticks from zero to at least `top` in about three round steps, scaled to the figures (an app at
+ * 2% CPU reads 0/1/2/3%, not a flat line under 100%); whole gigabytes once memory passes 1 GB, so
+ * no tick reads 3.9 GB.
  */
 const yTicks = (top: number, unit: Unit) => {
-  if (unit === '%' && top <= 100) return [0, 50, 100];
   const perGb = unit === 'MB' && top >= 1024 ? 1024 : 1;
   const step = niceStep(Math.max(top / perGb, 1) / 3) * perGb;
   const ticks = [0];
@@ -75,11 +67,16 @@ const yTicks = (top: number, unit: Unit) => {
 
 const X_STEPS_S = [5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 14_400];
 
-/** At most five time ticks, so `m:ss` labels never collide at 375 px. */
-const xTicks = (durationMs: number) => {
-  const step = X_STEPS_S.find((s) => durationMs / 1000 / s <= 4) ?? 14_400;
+/**
+ * At most five time ticks over the sampled range, so `m:ss` labels never collide at 375 px. They
+ * fall on round marks of the session clock (`sessionStart`), not of the first sample, and are
+ * returned as Hub times.
+ */
+const xTicks = (from: number, durationMs: number, sessionStart: number) => {
+  const stepMs = (X_STEPS_S.find((s) => durationMs / 1000 / s <= 4) ?? 14_400) * 1000;
   const ticks: number[] = [];
-  for (let t = 0; t * 1000 <= durationMs; t += step) ticks.push(t * 1000);
+  const first = sessionStart + Math.ceil((from - sessionStart) / stepMs) * stepMs;
+  for (let t = first; t <= from + durationMs; t += stepMs) ticks.push(t);
   return ticks;
 };
 
@@ -126,11 +123,14 @@ function Chart({
   limit,
   failAt,
   total,
+  sessionStart,
 }: {
   series: Series;
   samples: MetricPoint[];
   origin: number;
   duration: number;
+  /** The session's start (ms): every time on the chart is said on the session clock. */
+  sessionStart: number;
   /** The session's peak limit on this figure: the only one a line of samples can be read against. */
   limit?: PerformanceCheck;
   failAt?: number;
@@ -166,8 +166,9 @@ function Chart({
     open = true;
   }
 
+  const clock = (t: number) => sessionClock(t, sessionStart);
   const facts =
-    `Peak ${fmt(peakAt.v, unit)} at ${clock(peakAt.t - origin)} · average ${fmt(avg, unit)} · latest ${fmt(latest, unit)}` +
+    `Peak ${fmt(peakAt.v, unit)} at ${clock(peakAt.t)} · average ${fmt(avg, unit)} · latest ${fmt(latest, unit)}` +
     (total ? ` of ${fmt(total, 'MB')}` : '');
   const failPct = failAt === undefined ? null : xAt(failAt);
 
@@ -186,9 +187,9 @@ function Chart({
 
       <div
         role="img"
-        aria-label={`${series.label} from 0:00 to ${clock(duration)}. ${facts}.${
+        aria-label={`${series.label} from ${clock(origin)} to ${clock(origin + duration)}. ${facts}.${
           limit ? ` Peak limit ${fmt(limit.limit, unit)}.` : ''
-        }${failPct !== null ? ` First failed command at ${clock(failAt! - origin)}.` : ''}`}
+        }${failPct !== null ? ` First failed command at ${clock(failAt!)}.` : ''}`}
         className="mt-4 flex gap-2"
       >
         <div
@@ -256,19 +257,19 @@ function Chart({
                   style={{ left: `${failPct}%` }}
                 >
                   <StatusDot color="var(--state-error)" size={6} />
-                  First failure · {clock(failAt! - origin)}
+                  First failure · {clock(failAt!)}
                 </span>
               </>
             )}
           </div>
           <div className="relative mt-1.5 h-4 text-xs text-text-muted tabnum">
-            {xTicks(duration).map((t) => {
-              const pct = (t / duration) * 100;
+            {xTicks(origin, duration, sessionStart).map((t) => {
+              const pct = xAt(t);
               return (
                 <span
                   key={t}
                   className={`absolute whitespace-nowrap ${
-                    t === 0 ? '' : pct > 88 ? '-translate-x-full' : '-translate-x-1/2'
+                    pct < 6 ? '' : pct > 88 ? '-translate-x-full' : '-translate-x-1/2'
                   }`}
                   style={{ left: `${pct}%` }}
                 >
@@ -334,11 +335,14 @@ export function SessionPerformance({
   sessionId,
   running,
   failedAt,
+  sessionStart,
 }: {
   sessionId: string;
   running: boolean;
   /** When the session's first failed command ran (ISO); marked on every chart it falls within. */
   failedAt?: string;
+  /** The session's start (ms), the zero of every time this tab says, as on the Timeline. */
+  sessionStart: number;
 }) {
   const [data, setData] = useState<SessionMetrics | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -390,8 +394,8 @@ export function SessionPerformance({
   const verdict = data?.performance ? VERDICT[data.performance.verdict] : null;
   const shown = SERIES.filter((s) => samples.some((p) => p[s.key] !== null));
 
-  // Times count from the first sample (the Hub's clock); a failure after the last one widens the
-  // run so its marker still lands, one before the first is left off.
+  // The charts span the sampled range (labelled on the session clock); a failure after the last
+  // sample widens the run so its marker still lands, one before the first is left off.
   const origin = samples[0]?.t ?? 0;
   const lastT = samples[samples.length - 1]?.t ?? 0;
   const failMs = failedAt ? Date.parse(failedAt) : NaN;
@@ -402,28 +406,12 @@ export function SessionPerformance({
     intervalMs,
   );
 
-  // The heading's verdict line: the Hub's verdict, then the peak of each kind of figure.
-  const peakOf = (key: PerfMetric) => {
-    const values = samples.map((s) => s[key]).filter((v): v is number => v !== null);
-    return values.length ? Math.max(...values) : null;
-  };
-  const cpu = shown.find((s) => s.unit === '%');
-  const mem = shown.find((s) => s.unit === 'MB');
+  // The heading's line: the Hub's verdict and how many samples; each chart says its own peak.
   const line = [
     verdict && (
       <Status key="v" tone={verdict.tone}>
         {verdict.word}
       </Status>
-    ),
-    cpu && (
-      <span key="c">
-        {cpu.label} peak {fmt(peakOf(cpu.key)!, '%')}
-      </span>
-    ),
-    mem && (
-      <span key="m">
-        {mem.label} peak {fmt(peakOf(mem.key)!, 'MB')}
-      </span>
     ),
     samples.length > 0 && (
       <span key="n">
@@ -433,10 +421,9 @@ export function SessionPerformance({
   ].filter(Boolean);
 
   // The limits are named on their charts' lines and in the Limits table, not here as well.
-  const caption = [
-    samples.length > 0 &&
-      `Sampled every ${Math.round(intervalMs / 1000)} s, times from the first sample`,
-  ].filter((s): s is string => !!s);
+  const caption = [samples.length > 0 && `Sampled every ${Math.round(intervalMs / 1000)} s`].filter(
+    (s): s is string => !!s,
+  );
 
   const note =
     line.length > 0 || caption.length > 0 || data?.appId ? (
@@ -502,6 +489,7 @@ export function SessionPerformance({
               limit={limitFor(s.key)}
               failAt={failAt}
               total={s.key === 'deviceMemMb' ? total : undefined}
+              sessionStart={sessionStart}
             />
           ))}
           <p className="m-0 text-xs leading-4 text-text-muted">

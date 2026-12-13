@@ -168,7 +168,12 @@ inside the dashboard.
   often sit in a "⋯" menu (burning marks into a copy, the proof bundle). A log file's row opens
   and closes it, with a chevron; a chart's limit is named once, on its dashed line. The first
   failed command's screenshot sits beside it on the Overview; on Screenshots it is shown large
-  with its context, and the others below it at one size, under "Earlier". At full width the panel is the session's page beside
+  with its context, and the others below it at one size, under "Earlier". One clock on every
+  tab (`web/src/sessionClock.ts`): a moment is `m:ss` since the session began, the wall clock
+  only on hover, so one event never shows as different times. The result is said by the header
+  and the Timeline tab's badge, not again in the status line or a subtitle. On a phone the title
+  takes its own line and the actions sit in "More actions". The Network tab says "(off)" when an
+  ended session kept no capture; a crash's report opens from its crash, not listed twice. At full width the panel is the session's page beside
   the sidebar, never over it, and its header sits in the same 1000px column as its content. A
   fact is said once: the status line counts the commands, the stages say where the run stopped,
   and Details leaves out what the session does not have. Nothing in the panel is invented: a likely cause

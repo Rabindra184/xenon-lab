@@ -42,14 +42,21 @@ import { CARD, formatSize, sectionHead } from './SessionEvidence';
 import { SideBySide } from './SideBySide';
 import { failureWords } from '../manualSessionModel';
 import { partAt } from '../timelineModel';
+import { sessionClock, wallTime } from '../sessionClock';
 
 type Tool = 'none' | 'rect' | 'circle' | 'arrow';
-const TOOLS: { tool: Tool; label: string }[] = [
-  { tool: 'none', label: 'Watch' },
+type DrawTool = Exclude<Tool, 'none'>;
+const TOOLS: { tool: DrawTool; label: string }[] = [
   { tool: 'rect', label: 'Box' },
   { tool: 'circle', label: 'Circle' },
   { tool: 'arrow', label: 'Arrow' },
 ];
+
+// The picture's tallest outside full screen: the page header, tabs and heading (about 330px) and the
+// control row stay in a 900px-tall window, never shorter than a phone is legible.
+const MAX_PICTURE_H = 'max(280px, calc(100vh - 420px))';
+// A mark's default colour: its own data, and not the red that means failure on this page.
+const DEFAULT_MARK_COLOR = '#facc15';
 
 const clock = (ms: number) => {
   const s = Math.max(0, Math.floor(ms / 1000));
@@ -155,7 +162,9 @@ export function Player({
   const [full, setFull] = useState(false);
   const [tool, setTool] = useState<Tool>('none');
   // A mark's colour is the mark's own data, sent to the Hub and burned into copies; not chrome.
-  const [color, setColor] = useState('#ff3333');
+  const [color, setColor] = useState(DEFAULT_MARK_COLOR);
+  /** The picture's width over its height, once known: sizes the card to hug the phone. */
+  const [aspect, setAspect] = useState<number | null>(null);
   const [draft, setDraft] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(
     null,
   );
@@ -449,17 +458,20 @@ export function Player({
         }
       : null;
 
-  const partOf = (at: string) => {
-    if (!view) return '';
-    const t = Date.parse(at);
-    let index = -1;
-    view.parts.forEach((p, i) => {
-      if (Date.parse(p.startedAt) <= t) index = i;
-    });
-    if (index < 0) return 'before the recording';
-    const offset = t - Date.parse(view.parts[index]!.startedAt);
-    return `${view.parts.length > 1 ? `part ${index + 1} · ` : ''}${clock(offset)}`;
+  // One clock with the Timeline and Overview tabs: time since the session's start.
+  const sessionStart = entries.length ? Date.parse(entries[0]!.at) : session.startedAt;
+  const atClock = (at: number | string) => sessionClock(at, sessionStart);
+  /** The part showing `at`, when it is not the one on screen (the part switch says that one). */
+  const otherPart = (at: string): string | null => {
+    if (!view || view.parts.length < 2) return null;
+    const target = partAt(view.parts, at);
+    return target && target.index !== part ? `part ${target.index + 1}` : null;
   };
+  const toggleAnnotate = () => {
+    setDraft(null);
+    setTool(tool === 'none' ? 'rect' : 'none');
+  };
+  const annotating = tool !== 'none';
 
   if (failure) {
     return (
@@ -522,6 +534,13 @@ export function Player({
     .filter((m) => m.kind !== 'failed')
     .map((m) => ({ key: m.key, pct: onScrubber(m.at) }))
     .filter((t): t is { key: string; pct: number } => t.pct !== null);
+  // The card is as wide as the picture shown at its tallest plus its dark margin (p-2), and wide
+  // enough for the controls; the caption under it wraps to the same width.
+  const columnWidth = full
+    ? undefined
+    : aspect
+      ? `max(320px, min(640px, calc(${MAX_PICTURE_H} * ${aspect.toFixed(4)} + 16px)))`
+      : '320px';
 
   return (
     <div onKeyDown={onKey}>
@@ -588,11 +607,14 @@ export function Player({
           full ? 'lg:grid-cols-[minmax(0,1fr)_280px]' : 'lg:grid-cols-[auto_minmax(280px,1fr)]'
         }`}
       >
-        <div className="flex min-w-0 flex-col gap-2">
+        <div
+          className="flex min-w-0 flex-col gap-2"
+          style={{ width: columnWidth, maxWidth: '100%' }}
+        >
           <div
             ref={stage}
             className={`${CARD} flex min-w-0 flex-col overflow-hidden ${
-              full ? 'h-full w-full !rounded-none' : 'lg:w-fit lg:min-w-[360px] lg:max-w-[640px]'
+              full ? 'h-full w-full !rounded-none' : 'w-full'
             }`}
           >
             {/* Only a thin dark margin around the picture, so the list sits beside the phone. */}
@@ -615,6 +637,7 @@ export function Player({
                       const v = e.currentTarget;
                       v.playbackRate = rate;
                       setDuration(v.duration);
+                      if (v.videoWidth && v.videoHeight) setAspect(v.videoWidth / v.videoHeight);
                       if (resumeAt.current > 0) v.currentTime = resumeAt.current;
                       if (resumePlaying.current) void v.play().catch(() => undefined);
                       resumePlaying.current = false;
@@ -630,7 +653,7 @@ export function Player({
                     style={{
                       display: 'block',
                       maxWidth: '100%',
-                      maxHeight: full ? 'calc(100vh - 160px)' : '60vh',
+                      maxHeight: full ? 'calc(100vh - 160px)' : MAX_PICTURE_H,
                       cursor: tool === 'none' ? 'pointer' : 'default',
                     }}
                   />
@@ -740,6 +763,18 @@ export function Player({
                   </option>
                 ))}
               </select>
+              <Btn
+                variant="ghost"
+                size="sm"
+                aria-pressed={annotating}
+                active={annotating}
+                disabled={!src}
+                title="Draw marks on the recording"
+                onClick={toggleAnnotate}
+                className="shrink-0"
+              >
+                Annotate
+              </Btn>
               {canFull && (
                 <Btn
                   variant="ghost"
@@ -752,49 +787,53 @@ export function Player({
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 border-t border-line px-3 py-2 sm:px-4">
-              <Segmented
-                label="Draw on the recording"
-                value={tool}
-                options={TOOLS.map((t) => [t.tool, t.label] as const)}
-                onChange={setTool}
-              />
-              <label className="flex items-center gap-1.5 text-[13px] text-text-secondary">
-                Colour
-                <input
-                  type="color"
-                  value={color}
-                  onChange={(e) => setColor(e.target.value)}
-                  aria-label="Mark colour"
-                  className="h-7 w-8 cursor-pointer rounded-control border border-line-control bg-raised p-0.5"
+            {annotating && (
+              <div className="flex flex-wrap items-center gap-2 border-t border-line px-3 py-2 sm:px-4">
+                <Segmented
+                  label="Draw on the recording"
+                  value={tool as DrawTool}
+                  options={TOOLS.map((t) => [t.tool, t.label] as const)}
+                  onChange={setTool}
                 />
-              </label>
-              <Btn
-                variant="secondary"
-                size="sm"
-                disabled={busy || showing.length === 0}
-                onClick={() =>
-                  act(() => clearRecordingMarks(session.id, new Date(now).toISOString()))
-                }
-              >
-                Clear marks here
-              </Btn>
-              <span className="text-xs leading-4 text-text-muted tabnum">
-                {showing.length} showing · {view.marks.length} in all
-              </span>
-            </div>
+                <label className="flex items-center gap-1.5 text-[13px] text-text-secondary">
+                  Colour
+                  <input
+                    type="color"
+                    value={color}
+                    onChange={(e) => setColor(e.target.value)}
+                    aria-label="Mark colour"
+                    className="h-7 w-8 cursor-pointer rounded-control border border-line-control bg-raised p-0.5"
+                  />
+                </label>
+                <Btn
+                  variant="secondary"
+                  size="sm"
+                  disabled={busy || showing.length === 0}
+                  onClick={() =>
+                    act(() => clearRecordingMarks(session.id, new Date(now).toISOString()))
+                  }
+                >
+                  Clear marks here
+                </Btn>
+                {view.marks.length > 0 && (
+                  <span className="text-xs leading-4 text-text-muted tabnum">
+                    {showing.length} showing · {view.marks.length} in all
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
-          {tool !== 'none' && (
+          {annotating && (
             <p className="m-0 text-xs leading-4 text-text-muted tabnum">
-              Drag on the picture to draw at {partOf(new Date(now).toISOString())}. Choose Watch to
-              play again.
+              Drag on the picture to draw at {atClock(now)}. Turn Annotate off to play by clicking
+              the picture.
             </p>
           )}
           {error && <FieldError>{error}</FieldError>}
           {file && (
             <p className="m-0 text-xs leading-4 text-text-muted tabnum">
-              <span className="mono">{file.name}</span> · {formatSize(file.sizeBytes)}
+              <span title={file.name ?? undefined}>{formatSize(file.sizeBytes)}</span>
               {file.approximate && ' · start time approximate (older Node)'}
               {parts > 1 && ' · a new part starts when recording restarts or the device rotates'}
             </p>
@@ -831,7 +870,10 @@ export function Player({
                       }}
                       className="flex min-w-0 flex-1 items-start gap-3 bg-transparent py-2.5 pr-2 pl-3 text-left text-[13px] leading-5 transition-colors duration-150 ease-out hover:bg-canvas"
                     >
-                      <span className="shrink-0 text-text-muted tabnum">{partOf(m.at)}</span>
+                      <span className="shrink-0 text-text-muted tabnum" title={wallTime(m.at)}>
+                        {atClock(m.at)}
+                        {otherPart(m.at) && <span className="text-xs"> {otherPart(m.at)}</span>}
+                      </span>
                       <span className="min-w-0 [overflow-wrap:anywhere]">
                         {m.kind === 'failed' && (
                           <span className="inline-flex flex-wrap items-center gap-x-1.5 text-ink">
@@ -874,7 +916,7 @@ export function Player({
                         size="sm"
                         disabled={busy}
                         className="my-1.5 mr-1.5 shrink-0"
-                        ariaLabel={`Remove ${m.kind === 'bookmark' ? `bookmark ${m.bookmark.label}` : 'mark'} at ${partOf(m.at)}`}
+                        ariaLabel={`Remove ${m.kind === 'bookmark' ? `bookmark ${m.bookmark.label}` : 'mark'} at ${atClock(m.at)}`}
                         onClick={() =>
                           act(() =>
                             m.kind === 'bookmark'
@@ -910,7 +952,7 @@ export function Player({
               value={label}
               onChange={(e) => setLabel(e.target.value)}
               maxLength={120}
-              placeholder={`Bookmark ${partOf(new Date(now).toISOString())}`}
+              placeholder={`Bookmark at ${atClock(now)}`}
               aria-label="Bookmark label"
               className="h-7 min-w-0 flex-1 rounded-control border border-line-control bg-raised px-2.5 text-[13px] text-ink tabnum"
             />

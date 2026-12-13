@@ -42,6 +42,7 @@ import {
   sortCrashes,
 } from '../crashes';
 import { formatDur, relTime } from '../format';
+import { sessionClock, wallTime } from '../sessionClock';
 import { failureWords, manualStatus } from '../manualSessionModel';
 import { NetworkPanel } from './NetworkPanel';
 import { SessionPerformance } from './SessionPerformance';
@@ -125,17 +126,8 @@ export function formatSize(bytes: number): string {
   return bytes + ' B';
 }
 
-/** Seconds since the session's first entry, e.g. `+12.3 s`. */
-const offset = (at: string, start: number) => {
-  const s = (Date.parse(at) - start) / 1000;
-  return `+${s < 100 ? s.toFixed(1) : Math.round(s)} s`;
-};
-
-/** Minutes and seconds since the session's first entry, as a recording's clock reads: `1:58`. */
-const clock = (at: string, start: number) => {
-  const s = Math.max(0, Math.floor((Date.parse(at) - start) / 1000));
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-};
+/** The page's one clock (`sessionClock`): every tab says a moment the same way, `1:58`. */
+const clock = (at: string | number, start: number) => sessionClock(at, start);
 
 /** A line the test wrote with `xenon: debug`: its level, if any, is in `detail`. */
 const testLogNote = (e: TimelineEntry) => e.kind === 'note' && e.name === 'debug';
@@ -152,17 +144,13 @@ function Result({ entry, label }: { entry: TimelineEntry; label?: TestEntryLabel
   if (entry.kind === 'note') {
     // A test's log line names its level here; a warning or an error in its state's colour.
     const level = testLogNote(entry) ? entry.detail : null;
-    const color =
-      level === 'error'
-        ? 'var(--state-error-text)'
-        : level === 'warn'
-          ? 'var(--state-warn-text)'
-          : 'var(--text-muted)';
-    return (
-      <span style={{ color }}>
-        {level === 'error' ? 'Error' : level === 'warn' ? 'Warning' : 'Note'}
-      </span>
-    );
+    if (level === 'error' || level === 'warn')
+      return (
+        <Status tone={level === 'error' ? 'error' : 'warn'} size="sm">
+          {level === 'error' ? 'Error' : 'Warning'}
+        </Status>
+      );
+    return <span style={{ color: 'var(--text-muted)' }}>Note</span>;
   }
   // A test's end carries that test's verdict, never the session's; a start has none.
   if (entry.kind === 'test') {
@@ -398,30 +386,19 @@ function SummaryLine({
   onShow: (entryId: string) => void;
 }) {
   const commands = (entries ?? []).filter((e) => e.kind === 'command');
-  const failedCommands = commands.filter(failed);
   const heals = (entries ?? []).filter((e) => e.kind === 'heal');
   // A manual session (take control) has no result: it runs, then ends, with its stored reason.
   const manual = manualStatus(session);
-  const result =
-    manual === 'Ended'
-      ? { tone: 'off' as const, label: 'Ended' }
-      : (RESULT[session.status] ?? { tone: 'off' as const, label: 'Ended' });
-  // A running session's result word already says so; only an ended one has a length.
+  // The result is said by the header and the Timeline tab's badge, not a third time here.
   const facts: ReactNode[] = [];
   if (session.endedAt !== null)
-    facts.push(`took ${formatDur(session.endedAt - session.startedAt)}`);
+    facts.push(`Took ${formatDur(session.endedAt - session.startedAt)}`);
+  else facts.push(`Running for ${formatDur(Date.now() - session.startedAt)}`);
   if (manual === 'Ended' && session.failureReason) facts.push(session.failureReason);
   if (commands.length > 0)
     facts.push(
       <>
-        {commands.length} {commands.length === 1 ? 'command' : 'commands'},{' '}
-        {failedCommands.length > 0 ? (
-          <FactLink onClick={() => onShow(failedCommands[0].id)}>
-            {failedCommands.length} failed
-          </FactLink>
-        ) : (
-          'none failed'
-        )}
+        {commands.length} {commands.length === 1 ? 'command' : 'commands'}
       </>,
     );
   if (heals.length > 0)
@@ -442,14 +419,13 @@ function SummaryLine({
         color: 'var(--text-secondary)',
       }}
     >
-      <Status tone={result.tone} style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
-        {result.label}
-      </Status>
       {facts.map((fact, i) => (
         <Fragment key={i}>
-          <span aria-hidden="true" style={{ color: 'var(--text-muted)' }}>
-            ·
-          </span>
+          {i > 0 && (
+            <span aria-hidden="true" style={{ color: 'var(--text-muted)' }}>
+              ·
+            </span>
+          )}
           <span>{fact}</span>
         </Fragment>
       ))}
@@ -539,7 +515,7 @@ function ScreenshotGallery({
     <div className="flex flex-col gap-6">
       {lead && (
         <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:gap-6">
-          <figure className={`m-0 w-full flex-none overflow-hidden sm:w-[320px] ${CARD}`}>
+          <figure className={`m-0 w-fit max-w-full flex-none overflow-hidden ${CARD}`}>
             <button
               type="button"
               aria-pressed={open === lead.shot.id}
@@ -547,7 +523,12 @@ function ScreenshotGallery({
               title={open === lead.shot.id ? 'Hide the full size' : 'Show at full size'}
               className="block w-full bg-inset"
             >
-              <ShotImage id={lead.shot.id} label={lead.shot.name} />
+              {/* As tall as the window allows, so its context stays in view beside it. */}
+              <ShotImage
+                id={lead.shot.id}
+                label={lead.shot.name}
+                className="block h-auto max-h-[max(320px,calc(100vh-320px))] w-auto max-w-full sm:max-w-[360px]"
+              />
             </button>
           </figure>
           <div className="min-w-0 flex-1">
@@ -691,22 +672,15 @@ function Details({
     ...(session.build
       ? [['Build', <span className="mono">{session.build}</span>] as [string, ReactNode]]
       : []),
-    ...(session.deviceName ? [['Device', session.deviceName] as [string, ReactNode]] : []),
     [
       'Device UDID',
       <span className="mono" style={{ userSelect: 'all' }}>
         {session.udid}
       </span>,
     ],
-    [
-      'Platform',
-      `${session.platform === 'ios' ? 'iOS' : 'Android'}${session.version ? ` ${session.version}` : ''}`,
-    ],
+    // The device and platform are in the header, the length in the status line: here only
+    // what a ticket needs quoted in full.
     ['Started', new Date(session.startedAt).toLocaleString()],
-    [
-      'Ended',
-      session.endedAt !== null ? new Date(session.endedAt).toLocaleString() : 'Still running',
-    ],
   ];
   // Two columns on a wide panel: the last row's cells (one or two) draw no line under them.
   const lastRow = rows.length % 2 === 0 ? 2 : 1;
@@ -777,11 +751,13 @@ function RecordingControls({ sessionId }: { sessionId: string }) {
 
 function CrashRow({
   crash,
+  start,
   reportId,
   reportOpen,
   onOpenReport,
 }: {
   crash: SessionCrash;
+  start: number;
   /** The device log holding this crash's report, when there is one. */
   reportId: string | null;
   reportOpen: boolean;
@@ -794,8 +770,8 @@ function CrashRow({
   return (
     <li className="border-t border-line py-2.5 first:border-t-0">
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '4px 12px' }}>
-        <span className="tabnum" style={{ color: 'var(--text-muted)' }}>
-          {new Date(crash.at).toLocaleTimeString()}
+        <span className="tabnum" style={{ color: 'var(--text-muted)' }} title={wallTime(crash.at)}>
+          {clock(crash.at, start)}
         </span>
         <span style={{ fontWeight: 500 }}>{crashKindWord(crash.kind)}</span>
         <span className="mono" style={{ overflowWrap: 'anywhere' }}>
@@ -865,11 +841,13 @@ function CrashRow({
 
 function CrashList({
   crashes,
+  start,
   logs,
   openLog,
   onOpenReport,
 }: {
   crashes: SessionCrash[];
+  start: number;
   logs: SessionArtifact[] | null;
   openLog: string | null;
   onOpenReport: (logId: string) => void;
@@ -882,6 +860,7 @@ function CrashList({
           <CrashRow
             key={c.id}
             crash={c}
+            start={start}
             reportId={reportId}
             reportOpen={reportId !== null && openLog === reportId}
             onOpenReport={onOpenReport}
@@ -918,6 +897,9 @@ export function SessionEvidence({
   const [entries, setEntries] = useState<TimelineEntry[] | null>(null);
   const [logs, setLogs] = useState<SessionArtifact[] | null>(null);
   const [shots, setShots] = useState<SessionArtifact[] | null>(null);
+  // Whether the session kept a network capture; null when unknown (still running, or the viewer
+  // may not read captures), so the tab is never marked off on a guess.
+  const [captured, setCaptured] = useState<boolean | null>(null);
   const [crashes, setCrashes] = useState<SessionCrash[]>([]);
   const [openLog, setOpenLog] = useState<string | null>(null);
   // Set by a crash's "Open crash report": the viewer it opens is further down the tab.
@@ -973,9 +955,13 @@ export function SessionEvidence({
         fetchSessionArtifacts(session.id, 'screenshot'),
         // Crashes are extra: a failed read keeps what was shown, and never fails the page.
         fetchSessionCrashes(session.id).catch(() => null),
+        running
+          ? Promise.resolve(null)
+          : fetchSessionArtifacts(session.id, 'network_capture').catch(() => null),
       ])
-        .then(([timeline, deviceLogs, screenshots, found]) => {
+        .then(([timeline, deviceLogs, screenshots, found, har]) => {
           if (!live) return;
+          setCaptured(har === null ? null : har.length > 0);
           if (found) setCrashes(sortCrashes(found));
           setEntries(timeline);
           setLogs(deviceLogs);
@@ -1009,7 +995,15 @@ export function SessionEvidence({
   const anyEffect = (entries ?? []).some((e) => e.effect);
   const testLog = useMemo(() => testLogLines(entries ?? []), [entries]);
   // The Logs tab's count: the stored files, and the test's own log when it wrote one.
-  const logCount = logs ? logs.length + (testLog.length > 0 ? 1 : 0) : undefined;
+  // A crash report a crash names opens from that crash; the file list leaves it out, so it is
+  // never listed twice.
+  const crashReports = new Set(
+    crashes.map((c) => crashReportLogId(c, logs)).filter((id): id is string => id !== null),
+  );
+  const listedLogs = logs ? logs.filter((l) => !crashReports.has(l.id) || openLog === l.id) : null;
+  const logCount = logs
+    ? logs.filter((l) => !crashReports.has(l.id)).length + (testLog.length > 0 ? 1 : 0)
+    : undefined;
   useEffect(() => {
     if (!jumpTo || tab !== 'timeline' || entries === null) return;
     document.getElementById(`cmd-${jumpTo}`)?.scrollIntoView({ block: 'center' });
@@ -1082,7 +1076,7 @@ export function SessionEvidence({
   // A tab says how much it holds once that is known. Where something went wrong the number is
   // that instead, in red beside a dot and named in words: failed commands, crashes.
   const appCrashes = crashes.filter((c) => !labHelper(c)).length;
-  const tabs: { key: string; label: string; count?: number; alert?: string }[] = [
+  const tabs: { key: string; label: string; count?: number; alert?: string; off?: boolean }[] = [
     { key: 'summary', label: 'Overview' },
     failures > 0
       ? { key: 'timeline', label: 'Timeline', count: failures, alert: 'failed' }
@@ -1099,7 +1093,7 @@ export function SessionEvidence({
           alert: appCrashes === 1 ? 'crash' : 'crashes',
         }
       : { key: 'logs', label: 'Logs', count: logCount },
-    { key: 'network', label: 'Network' },
+    { key: 'network', label: 'Network', off: captured === false },
     { key: 'performance', label: 'Performance' },
   ];
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -1122,9 +1116,9 @@ export function SessionEvidence({
       <header className="flex-none border-b border-line bg-raised px-4 pt-5 sm:px-6 lg:px-8">
         {/* The header shares the body's column, so the title and the content start together. */}
         <div className="w-full max-w-[1000px]">
-          <div className="flex items-start gap-3">
+          <div className="flex flex-wrap items-start gap-3 sm:flex-nowrap">
             <div
-              className="ds-edge min-w-0 flex-1 pl-3"
+              className="ds-edge order-2 min-w-0 basis-full pl-3 sm:order-none sm:basis-auto sm:flex-1"
               data-tone={
                 manualStatus(session) === 'Ended' ? undefined : RESULT[session.status]?.tone
               }
@@ -1146,7 +1140,7 @@ export function SessionEvidence({
                 )}
                 <span className="mono text-xs text-text-muted">{session.id.slice(0, 8)}</span>
               </div>
-              <h2 className="m-0 mt-1.5 truncate text-[20px] leading-7 font-semibold tracking-[-0.4px] text-ink">
+              <h2 className="m-0 mt-1.5 text-[20px] [overflow-wrap:anywhere] sm:truncate leading-7 font-semibold tracking-[-0.4px] text-ink">
                 {session.name ?? `Session ${session.id.slice(0, 8)}`}
               </h2>
               <p className="m-0 mt-0.5 text-[13px] leading-5 text-text-muted">
@@ -1156,37 +1150,51 @@ export function SessionEvidence({
               </p>
               {running && can('devices:control') && <RecordingControls sessionId={session.id} />}
             </div>
-            {!running && <BugReportMenu sessionId={session.id} />}
-            {mayInspect && (
+            {/* On a phone the actions give the title the width: they sit above it, the report
+                in the "More actions" menu. */}
+            <span className="order-1 ml-auto flex items-center gap-2 sm:order-none sm:ml-0">
+              {!running && (
+                <>
+                  <span className="hidden sm:inline-flex">
+                    <BugReportMenu sessionId={session.id} />
+                  </span>
+                  <span className="sm:hidden">
+                    <BugReportMenu sessionId={session.id} compact />
+                  </span>
+                </>
+              )}
+              {mayInspect && (
+                <Btn
+                  className="hidden sm:inline-flex"
+                  variant="secondary"
+                  size="sm"
+                  title="Read this test's element tree and check locators, without acting on it"
+                  onClick={() => onInspect!(session)}
+                >
+                  Inspect (read only)
+                </Btn>
+              )}
               <Btn
                 variant="secondary"
                 size="sm"
-                title="Read this test's element tree and check locators, without acting on it"
-                onClick={() => onInspect!(session)}
-              >
-                Inspect (read only)
+                className="hidden sm:inline-flex"
+                icon={full ? <IconMinimize size={14} /> : <IconMaximize size={14} />}
+                title={full ? 'Back to a side panel' : 'Use the full width'}
+                aria-label={full ? 'Back to a side panel' : 'Use the full width'}
+                aria-pressed={full}
+                onClick={() => setFull(!full)}
+              />
+              <Btn variant="secondary" size="sm" onClick={onClose}>
+                Close
               </Btn>
-            )}
-            <Btn
-              variant="secondary"
-              size="sm"
-              className="hidden sm:inline-flex"
-              icon={full ? <IconMinimize size={14} /> : <IconMaximize size={14} />}
-              title={full ? 'Back to a side panel' : 'Use the full width'}
-              aria-label={full ? 'Back to a side panel' : 'Use the full width'}
-              aria-pressed={full}
-              onClick={() => setFull(!full)}
-            />
-            <Btn variant="secondary" size="sm" onClick={onClose}>
-              Close
-            </Btn>
+            </span>
           </div>
           <div
             role="tablist"
             aria-label="Evidence"
-            className="-mb-px mt-4 flex gap-5 overflow-x-auto"
+            className="-mb-px mt-4 flex gap-5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           >
-            {tabs.map(({ key, label, count, alert }, i) => (
+            {tabs.map(({ key, label, count, alert, off }, i) => (
               <button
                 key={key}
                 ref={(el) => {
@@ -1217,6 +1225,7 @@ export function SessionEvidence({
                 }`}
               >
                 {label}
+                {off && <span className="font-normal text-text-muted">(off)</span>}
                 {count !== undefined && count > 0 && (
                   <span className="inline-flex items-center gap-1 tabnum font-normal text-text-muted">
                     {alert && <StatusDot color={STATE_COLOR.error} size={6} />}
@@ -1281,9 +1290,11 @@ export function SessionEvidence({
                           label={`Screen at ${firstFailed.name}`}
                         />
                       </button>
-                      <figcaption className="mt-2 text-xs leading-4 text-text-muted">
-                        At #{firstFailed.seq} {firstFailed.name},{' '}
-                        <span className="tabnum">{clock(firstFailed.at, start)}</span>
+                      <figcaption className="mt-2 text-[13px] leading-5 text-text-secondary">
+                        At <span className="mono">#{firstFailed.seq}</span> {firstFailed.name},{' '}
+                        <span className="tabnum" title={wallTime(firstFailed.at)}>
+                          {clock(firstFailed.at, start)}
+                        </span>
                       </figcaption>
                     </figure>
                   )
@@ -1309,7 +1320,8 @@ export function SessionEvidence({
                 {sectionHead(
                   'Command timeline',
                   entries
-                    ? `${commandCount} ${commandCount === 1 ? 'command' : 'commands'} · ${failures} failed`
+                    ? // The failures are counted on the tab, not again here.
+                      `${commandCount} ${commandCount === 1 ? 'command' : 'commands'}`
                     : undefined,
                   <>
                     <Toggle
@@ -1343,7 +1355,9 @@ export function SessionEvidence({
                             #
                           </th>
                           <th scope="col">Time</th>
-                          <th scope="col">Result</th>
+                          <th scope="col" className="hidden sm:table-cell">
+                            Result
+                          </th>
                           <th scope="col" style={{ width: '100%' }}>
                             Command
                           </th>
@@ -1382,10 +1396,20 @@ export function SessionEvidence({
                                 >
                                   {e.seq}
                                 </td>
-                                <td className="mono" style={{ whiteSpace: 'nowrap' }}>
-                                  {offset(e.at, start)}
-                                </td>
+                                {/* On a phone the result sits under the time, so the command
+                                    keeps the width. */}
                                 <td style={{ whiteSpace: 'nowrap' }}>
+                                  <span className="tabnum" title={wallTime(e.at)}>
+                                    {clock(e.at, start)}
+                                  </span>
+                                  <div className="sm:hidden">
+                                    <Result entry={e} label={label} />
+                                  </div>
+                                </td>
+                                <td
+                                  className="hidden sm:table-cell"
+                                  style={{ whiteSpace: 'nowrap' }}
+                                >
                                   <Result entry={e} label={label} />
                                   <Effect entry={e} />
                                 </td>
@@ -1453,7 +1477,7 @@ export function SessionEvidence({
                                   {/* A note's text, a heal's tier, a step's screenshot error: what
                                       a failed command says goes in the row under it instead. */}
                                   {e.message && !detail && (
-                                    <p className="mono m-0 mt-1.5 max-w-[640px] rounded-control bg-inset px-2 py-1.5 text-xs leading-[18px] whitespace-pre-wrap text-text-secondary [overflow-wrap:anywhere]">
+                                    <p className="mono m-0 mt-1 max-w-[640px] text-xs leading-[18px] whitespace-pre-wrap text-text-secondary [overflow-wrap:anywhere]">
                                       {e.message}
                                     </p>
                                   )}
@@ -1483,7 +1507,7 @@ export function SessionEvidence({
                                   className="num tabnum hidden sm:table-cell"
                                   style={{ whiteSpace: 'nowrap' }}
                                 >
-                                  {e.kind === 'command' ? commandDur(e.durationMs) : '—'}
+                                  {e.kind === 'command' ? commandDur(e.durationMs) : ''}
                                 </td>
                               </tr>
                               {detail && (
@@ -1492,11 +1516,12 @@ export function SessionEvidence({
                                   <td colSpan={4} style={{ paddingTop: 0, paddingBottom: 12 }}>
                                     {e.error && (
                                       <p className="m-0 text-[13px] leading-5 font-medium text-ink">
-                                        {e.status} {e.error}
+                                        {/* The code is in the Result column already. */}
+                                        {e.error}
                                       </p>
                                     )}
                                     {e.message && (
-                                      <pre className="mono m-0 mt-2 rounded-control bg-inset px-3 py-2.5 text-xs leading-5 whitespace-pre-wrap text-ink [overflow-wrap:anywhere]">
+                                      <pre className="mono m-0 mt-1 text-xs leading-5 whitespace-pre-wrap text-text-secondary [overflow-wrap:anywhere]">
                                         {e.message}
                                       </pre>
                                     )}
@@ -1529,10 +1554,7 @@ export function SessionEvidence({
           {tab === 'screens' && (
             <>
               <section aria-label="Screenshots">
-                {sectionHead(
-                  'Screenshots',
-                  shots && shots.length > 0 ? `${shots.length} taken during the run` : undefined,
-                )}
+                {sectionHead('Screenshots')}
                 {shots === null && !failure && <Skeleton height={20} />}
                 {shots !== null && shots.length === 0 && (
                   <EmptyState
@@ -1560,8 +1582,9 @@ export function SessionEvidence({
           )}
           {tab === 'logs' && (
             <>
+              {sectionHead('Logs', logCount ? `${logCount} from the session` : undefined)}
               {crashes.length > 0 && (
-                <section aria-label="Crashes">
+                <section aria-label="Crashes" className="mb-6">
                   {sectionHead(
                     'Crashes',
                     crashNote(crashes.length, crashes.length - appCrashes),
@@ -1570,6 +1593,7 @@ export function SessionEvidence({
                   )}
                   <CrashList
                     crashes={crashes}
+                    start={start}
                     logs={logs}
                     openLog={openLog}
                     onOpenReport={(id) => {
@@ -1579,8 +1603,8 @@ export function SessionEvidence({
                   />
                 </section>
               )}
-              <section aria-label="Logs">
-                {sectionHead('Logs', logCount ? `${logCount} from the session` : undefined)}
+              <section aria-label="Log files">
+                {crashes.length > 0 && sectionHead('Files', undefined, undefined, 'section')}
                 {logs === null && !failure && <Skeleton height={20} />}
                 {logs !== null && logCount === 0 && (
                   <EmptyState
@@ -1627,7 +1651,7 @@ export function SessionEvidence({
                           )}
                         </li>
                       )}
-                      {logs.map((l, i) => (
+                      {(listedLogs ?? []).map((l, i) => (
                         <li
                           key={l.id}
                           className={
@@ -1703,7 +1727,12 @@ export function SessionEvidence({
           )}
           {tab === 'performance' && (
             <>
-              <SessionPerformance sessionId={session.id} running={running} failedAt={failedAt} />
+              <SessionPerformance
+                sessionId={session.id}
+                running={running}
+                failedAt={failedAt}
+                sessionStart={start}
+              />
             </>
           )}
           {tab === 'recording' && (
