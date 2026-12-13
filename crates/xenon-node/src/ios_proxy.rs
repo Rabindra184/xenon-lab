@@ -450,11 +450,15 @@ impl Registry {
         }
     }
 
-    /// Set up means it fetched its PAC file and was set up against this very CA.
+    /// Set up means it fetched its PAC file and was set up against this very CA, with a token.
     pub fn is_set_up(&self, udid: &str, ca_sha256: &str) -> bool {
         self.phones
             .get(udid)
-            .is_some_and(|p| p.pac_seen_at.is_some() && p.ca_sha256 == ca_sha256)
+            // A record with no token predates the token: its PAC URL no longer works, so it is
+            // not set up until setup runs again.
+            .is_some_and(|p| {
+                p.pac_seen_at.is_some() && p.ca_sha256 == ca_sha256 && !p.token.is_empty()
+            })
     }
 
     pub fn phone(&self, udid: &str) -> Option<&PhoneSetup> {
@@ -1138,7 +1142,7 @@ pub async fn serve_pac_on(
         tokio::spawn(async move {
             let _ = tokio::time::timeout(
                 PAC_READ_TIMEOUT,
-                answer_pac(stream, ip, &config, &registry, &proxy_host, &refresh),
+                answer_pac(stream, ip, config, registry, proxy_host, refresh),
             )
             .await;
         });
@@ -1148,10 +1152,10 @@ pub async fn serve_pac_on(
 async fn answer_pac(
     mut stream: TcpStream,
     from: IpAddr,
-    config: &IosProxyConfig,
-    registry: &Mutex<Registry>,
-    proxy_host: &str,
-    refresh: &Refresh,
+    config: Arc<IosProxyConfig>,
+    registry: Arc<Mutex<Registry>>,
+    proxy_host: String,
+    refresh: Refresh,
 ) -> std::io::Result<()> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 1024];
@@ -1173,17 +1177,28 @@ async fn answer_pac(
         let phone = path
             .strip_prefix("/ios/")
             .and_then(|rest| rest.strip_suffix(".pac"))
-            .and_then(|rest| rest.split_once('/'));
+            .and_then(|rest| rest.split_once('/'))
+            .filter(|(udid, token)| valid_udid(udid) && !token.is_empty())
+            .map(|(udid, token)| (udid.to_string(), token.to_string()));
         // Only a GET proves the phone's Wi-Fi proxy is set; a HEAD from anything is a probe.
         let record = method == "GET";
-        // A phone set up since this Node last looked is known before it is answered.
-        refresh();
-        let reply = phone.and_then(|(udid, token)| {
-            pac_reply(udid, token, from, config, registry, proxy_host, record)
-        });
-        if record && reply.is_some() {
-            refresh();
-        }
+        // Reloading the record, binding ports and reading the interfaces block: off the runtime,
+        // and only for a request shaped like a phone's.
+        let reply = match phone {
+            None => None,
+            Some((udid, token)) => tokio::task::spawn_blocking(move || {
+                // A phone set up since this Node last looked is known before it is answered.
+                refresh();
+                let reply = pac_reply(&udid, &token, from, &config, &registry, &proxy_host, record);
+                if record && reply.is_some() {
+                    refresh();
+                }
+                reply
+            })
+            .await
+            .ok()
+            .flatten(),
+        };
         match reply {
             Some(pac) => ("200 OK", pac),
             None => ("404 Not Found", String::new()),
@@ -1209,19 +1224,23 @@ fn pac_reply(
     proxy_host: &str,
     record: bool,
 ) -> Option<String> {
-    let own = own_hosts(config.bind);
-    let mut registry = registry.lock().ok()?;
-    let phone = registry.phone(udid)?;
-    if !token_matches(&phone.token, token) {
-        return None;
-    }
-    let port = phone.port;
-    if record {
-        registry.pac_served(udid, from, Utc::now());
-        if let Err(e) = registry.save() {
-            tracing::warn!("iOS capture: cannot save the phone record: {e:#}");
+    let port = {
+        let mut registry = registry.lock().ok()?;
+        let phone = registry.phone(udid)?;
+        if !token_matches(&phone.token, token) {
+            return None;
         }
-    }
+        let port = phone.port;
+        if record {
+            registry.pac_served(udid, from, Utc::now());
+            if let Err(e) = registry.save() {
+                tracing::warn!("iOS capture: cannot save the phone record: {e:#}");
+            }
+        }
+        port
+    };
+    // Only for the phone itself: reading the interfaces (and the host name) is not free.
+    let own = own_hosts(config.bind);
     Some(pac_for(proxy_host, &own, port, config.allow_private))
 }
 
@@ -1374,6 +1393,17 @@ mod tests {
             registry.phone("u").unwrap().pac_addr,
             Some("192.168.1.50".parse().unwrap())
         );
+    }
+
+    /// A record written before the PAC token has a proof whose PAC URL no longer works.
+    #[test]
+    fn a_record_without_a_token_is_not_set_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut registry = Registry::load(&dir.path().join("r.json")).unwrap();
+        registry.reset("u", "x");
+        registry.pac_served("u", "192.168.1.50".parse().unwrap(), now());
+        registry.phones.get_mut("u").unwrap().token.clear();
+        assert!(!registry.is_set_up("u", "x"));
     }
 
     #[test]

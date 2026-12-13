@@ -467,11 +467,29 @@ async fn accept(
                 Some(slot) => {
                     tokio::spawn(idle(stream, upstream, idle_token, slot, limits.timeout));
                 }
-                // Closed unanswered: the phone's apps retry once one of its others closes.
-                None => tracing::debug!("iOS capture: an idle phone holds too many connections"),
+                // Answered, not reset: the connection was made, so the PAC's `DIRECT` does not
+                // apply, and a 503 tells the app why its request failed.
+                None => {
+                    tracing::debug!("iOS capture: an idle phone holds too many connections");
+                    tokio::spawn(too_many(stream));
+                }
             },
         };
     }
+}
+
+/// An idle phone over its connection cap: a 503, then closed.
+async fn too_many(mut stream: TcpStream) {
+    use tokio::io::AsyncWriteExt;
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        stream
+            .write_all(
+                b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .await?;
+        stream.shutdown().await
+    })
+    .await;
 }
 
 /// The phone used its port: written down at most hourly (`Registry::note_used`), off the accept
@@ -483,10 +501,13 @@ fn note_use(udid: &str, registry: &Arc<Mutex<Registry>>) {
     if due {
         let registry = registry.clone();
         tokio::task::spawn_blocking(move || {
-            if let Ok(mut registry) = registry.lock() {
-                if let Err(e) = registry.save() {
-                    tracing::warn!("iOS capture: cannot save the phone record: {e:#}");
-                }
+            // Saved from a copy, so no accept loop waits on the file: the Node's own copy takes
+            // in what the file gained at its next reload.
+            let Some(mut copy) = registry.lock().ok().map(|r| r.clone()) else {
+                return;
+            };
+            if let Err(e) = copy.save() {
+                tracing::warn!("iOS capture: cannot save the phone record: {e:#}");
             }
         });
     }
@@ -1731,9 +1752,9 @@ mod tests {
             assert!(read_answer(&mut s).await.contains("{\"n\":1}"));
             open.push(s);
         }
-        // The third is closed unanswered.
+        // The third is told why, then closed.
         let (answer, _) = ask(port, &get_head(&url)).await;
-        assert_eq!(answer, "");
+        assert!(answer.starts_with("HTTP/1.1 503"), "{answer}");
         // One closed frees its place.
         drop(open.pop());
         tokio::time::sleep(Duration::from_millis(100)).await;

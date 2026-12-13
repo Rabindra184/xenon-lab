@@ -394,6 +394,10 @@ describe('Execute commands written for the Xenon plugin', () => {
     // An iPhone is no longer refused for being one; the capability decides which device is matched.
     expect(captureRefusal({ platformName: 'iOS' })).to.equal(null);
     expect(captureRefusal({ 'appium:platformName': 'iOS' })).to.equal(null);
+    expect(captureRefusal({ platformName: 'iOS', 'xenon:deviceType': 'simulator' })).to.contain(
+      'simulators',
+    );
+    expect(captureRefusal({ platformName: 'iOS', 'xenon:deviceType': 'real' })).to.equal(null);
     expect(captureRefusal({ platformName: 'iOS', 'xenon:networkProfile': 'Offline' })).to.contain(
       'Offline',
     );

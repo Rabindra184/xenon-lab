@@ -276,11 +276,10 @@ function runVision(
 const SESSION_METRICS_CAPABILITY = 'session.metrics';
 /** How long a Node may take over a network profile: its own bound is 45 s (docs/adr/0049). */
 const NETWORK_TIMEOUT_MS = 60_000;
-/** Why a Node did not put its capture CA in a device's trust store (XEN-136). */
 /** Why a capture on an iPhone is refused before any device is leased. */
 const NO_IPHONE_CAPTURES =
   'No iPhone here is set up for network capture: run xenon-node ios-capture-setup --udid <udid> on its Node and follow the steps it prints (docs/adr/0034)';
-
+/** Why a Node did not put its capture CA in a device's trust store (XEN-136). */
 const CA_REASONS: ReadonlySet<string> = new Set([
   'real_device',
   'android_14_or_later',
@@ -3822,10 +3821,7 @@ export class AutomationService {
     return answered.then((reply) => ({ reply, requestId: id }));
   }
 
-  /**
-   * Whether Appium may install apps on the device: always, except on a simulator whose Node does
-   * not list `app.install` for it (`XENON_SIMULATOR_APP_INSTALL`, docs/adr/0039).
-   */
+  /** Whether any iPhone of the organisation is offered for capture, in any state. */
   private async anyIphoneCaptures(orgId: string): Promise<boolean> {
     // Whatever their state: a set-up iPhone that is leased, cleaning or offline is waited for.
     const rows: { reportedCapabilities: string | null }[] = await this.db.device.findMany({
@@ -3837,6 +3833,10 @@ export class AutomationService {
     );
   }
 
+  /**
+   * Whether Appium may install apps on the device: always, except on a simulator whose Node does
+   * not list `app.install` for it (`XENON_SIMULATOR_APP_INSTALL`, docs/adr/0039).
+   */
   private async appInstallsAllowed(deviceId: string): Promise<boolean> {
     const row = await this.db.device.findUnique({
       where: { id: deviceId },

@@ -148,6 +148,11 @@ export function requestedCapture(
  * only a device whose Node lists `network.capture` is matched (an iPhone set up for it, ADR-0034).
  */
 export function captureRefusal(caps: Record<string, unknown>): string | null {
+  const platform = String(caps.platformName ?? caps['appium:platformName'] ?? '').toLowerCase();
+  if (platform === 'ios' && String(caps['xenon:deviceType'] ?? '').toLowerCase() === 'simulator') {
+    // No simulator lists network.capture: refused here rather than queued to time out.
+    return 'Network capture is not available on iOS simulators, only on iPhones set up for it (docs/adr/0034)';
+  }
   const profile = caps['xenon:networkProfile'];
   if (profile === 'Offline') {
     return 'Network capture cannot be used with the Offline network profile: the capture proxy would keep the phone online';
