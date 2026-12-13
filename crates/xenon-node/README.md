@@ -236,6 +236,47 @@ limit at start. The
 PAC ends `; DIRECT` so the phone should stay online with the Node down; how fast iOS falls back is
 still to be measured on a real iPhone. Not built: simulators, HTTP/2 to the phone, QUIC, cellular.
 
+## Network capture on real Android phones (ADR-0034)
+
+An emulator gets the Node's capture CA in its system store for each capturing session. A real
+Android phone has no root, so its CA is a user certificate that a person installs once. Start the
+Node first (it makes `<state>.capture-ca.pem`), then run, as the Node's user and with the Node's
+environment (the state path; `XENON_ADB` names adb):
+
+```bash
+xenon-node android-capture-setup --serial <serial>
+```
+
+It refuses an emulator serial, needs `adb get-state` to say `device`, pushes the CA to
+`/sdcard/Download/xenon-capture-ca.crt`, opens the phone's security settings and records the phone
+in `<state>.android-capture.json` (0600). On the phone:
+
+1. Settings > Security (Samsung: Biometrics and security > Other security settings).
+2. Install from device storage (or Encryption & credentials > Install a certificate).
+3. CA certificate (accept the warning).
+4. Pick `Download/xenon-capture-ca.crt`; the phone may ask for the screen lock first.
+
+A capturing session on that phone then starts with `capture {ca: not_installed, reason: user_ca}`
+(a Hub older than this one gets `real_device`). `user_ca` means set up, not checked: the Node
+cannot read the user store, so open Chrome through a capturing session and look for its HTTPS in
+the live view and the HAR. Run setup again after the Node's capture CA changes.
+
+Chrome trusts a user CA. An app does only when its debug build says so: add this as
+`res/xml/network_security_config.xml` and name it with `android:networkSecurityConfig` on
+`<application>`; release builds stay unchanged.
+
+```xml
+<network-security-config>
+  <debug-overrides>
+    <trust-anchors>
+      <certificates src="user" />
+    </trust-anchors>
+  </debug-overrides>
+</network-security-config>
+```
+
+Other apps refuse our certificate and are passed through untouched from then on.
+
 ## iOS (macOS hosts)
 
 - Discovery: USB iPhones through usbmuxd (`idevice_id`, `ideviceinfo`; `brew install

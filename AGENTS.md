@@ -388,8 +388,9 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   emulator below API 34 with root that costs nothing (adbd already root, or `su`; never
   `adb root`), the Node mounts a tmpfs copy of the system trust store with its CA added before
   Appium starts (`crates/xenon-node/src/emulator_ca.rs`), recorded as `ca_mount` in the tunnel's
-  records and taken down with the proxy; never on a real phone. The start answers
-  `capture {ca, reason?}` and the audit says `caInstalled`. A real iPhone is captured through a
+  records and taken down with the proxy; never on a real phone (on a real Android phone set up
+  with `xenon-node android-capture-setup`, Chrome and apps that trust user CAs are read: `reason:
+user_ca`). The start answers `capture {ca, reason?}` and the audit says `caInstalled`. A real iPhone is captured through a
   per-phone proxy set once on the phone (ADR-0034, amendment 2026-12-13;
   `crates/xenon-node/src/ios_proxy.rs`, `ios_listener.rs`): `XENON_IOS_CAPTURE_BIND` turns it on,
   one port per phone, a PAC at `/ios/<udid>/<token>.pac` (the token, made by each setup, is a
