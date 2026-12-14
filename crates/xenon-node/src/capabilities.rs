@@ -264,6 +264,15 @@ fn has_core_device(os_version: &str) -> bool {
     major.is_some_and(|major| (major, minor) >= (17, 4))
 }
 
+/// A real iPhone set up against this Node, with its proxies serving: the one rule for both
+/// `network.capture` and (with private routing) `network.tunnel`, so a tunnel is never offered
+/// where capture is not.
+fn iphone_captures(d: &ReportedDevice) -> bool {
+    d.platform == Platform::Ios
+        && !crate::simulator::is_simulator(&d.udid)
+        && crate::ios_proxy::is_set_up(&d.udid)
+}
+
 /// The inventory as the Hub should see it: each device with its capabilities.
 pub fn stamp(devices: Vec<ReportedDevice>, features: Features) -> Vec<ReportedDevice> {
     devices
@@ -282,22 +291,16 @@ pub fn stamp(devices: Vec<ReportedDevice>, features: Features) -> Vec<ReportedDe
                     // iPhone's Wi-Fi proxy is set once by hand, so only one set up against this
                     // Node, with its proxies serving, is offered (`ios_proxy`).
                     .chain(
-                        (d.platform == xenon_proto::Platform::Android
-                            || (d.platform == xenon_proto::Platform::Ios
-                                && !crate::simulator::is_simulator(&d.udid)
-                                && crate::ios_proxy::is_set_up(&d.udid)))
-                        .then_some(&crate::capture::CAPABILITY),
+                        (d.platform == xenon_proto::Platform::Android || iphone_captures(&d))
+                            .then_some(&crate::capture::CAPABILITY),
                     )
                     // A real iPhone's tunnel rides that same proxy, so it is offered only where
                     // capture is and the PAC sends private names through it: else a staging
                     // host would go direct from the phone and never reach the tunnel. An Android
                     // phone's tunnel stays the Node's (`supported_commands`).
                     .chain(
-                        (d.platform == xenon_proto::Platform::Ios
-                            && !crate::simulator::is_simulator(&d.udid)
-                            && crate::ios_proxy::is_set_up(&d.udid)
-                            && crate::ios_proxy::private_through_proxy())
-                        .then_some(&crate::net_tunnel::CAPABILITY),
+                        (iphone_captures(&d) && crate::ios_proxy::private_through_proxy())
+                            .then_some(&crate::net_tunnel::CAPABILITY),
                     )
                     // An emulator the Node can put its capture CA on (probed at attach).
                     .chain(

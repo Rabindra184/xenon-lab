@@ -622,6 +622,8 @@ static PRIVATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 pub(crate) static PRIVATE_FLAG_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Record whether the phones' proxies carry private names and addresses.
+/// Must mirror the served `IosProxyConfig::allow_private`: `automation` checks a start against the
+/// proxies' own config, the capabilities sent to the Hub read this flag.
 pub fn note_private(on: bool) {
     let before = PRIVATE.swap(on, std::sync::atomic::Ordering::SeqCst);
     if before != on {

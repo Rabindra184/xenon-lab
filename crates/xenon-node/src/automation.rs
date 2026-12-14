@@ -2339,12 +2339,14 @@ mod tests {
                     .await
                     .error
                     .expect("refused");
-                assert!(
-                    error.message.contains(IOS_NOT_SET_UP_FOR_ROUTING)
-                        || (capture && !set_up && error.message.contains(IOS_NOT_SET_UP)),
-                    "{}",
-                    error.message
-                );
+                // The capture check runs first: a capturing start on a phone not set up is
+                // refused as capture's.
+                let expected = if capture && !set_up {
+                    IOS_NOT_SET_UP
+                } else {
+                    IOS_NOT_SET_UP_FOR_ROUTING
+                };
+                assert_eq!(error.message, expected);
                 assert_eq!(error.code, "automation_failed");
             }
         }
