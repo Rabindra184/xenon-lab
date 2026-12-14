@@ -144,7 +144,10 @@ pub async fn run_setup(adb: &str, state_path: &Path, serial: &str) -> Result<Str
     let pem = match std::fs::read_to_string(&pem_path) {
         Ok(pem) => pem,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            anyhow::bail!("start the Node once first, so it makes its capture CA")
+            anyhow::bail!(
+                "no capture CA for the Node state {}: start the Node once first, or set XENON_NODE_STATE (or XENON_NODE_NAME) as the Node has it",
+                state_path.display()
+            )
         }
         Err(e) => return Err(e).with_context(|| format!("reading {}", pem_path.display())),
     };
@@ -413,7 +416,14 @@ mod tests {
     async fn refuses_before_the_node_made_its_ca() {
         let f = Fake::new("device", false);
         let e = run_setup(&f.adb, &f.state_path, "S9").await.unwrap_err();
-        assert!(e.to_string().contains("start the Node once first"));
+        let message = e.to_string();
+        assert!(message.contains("start the Node once first"), "{message}");
+        // Naming where it looked tells an operator who ran it outside the Node's environment.
+        assert!(
+            message.contains(&f.state_path.display().to_string()),
+            "{message}"
+        );
+        assert!(message.contains("XENON_NODE_NAME"), "{message}");
         assert!(!f.recorded());
     }
 
