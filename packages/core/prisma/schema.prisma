@@ -130,6 +130,10 @@ model Session {
   /// is written from it when the session ends, by whichever Hub process ends it. Null on /wd/hub,
   /// whose spans live in the process holding the Appium session.
   traceParent           String?   @map("trace_parent")
+  /// How a capturing session's device trusted the Node's capture CA (docs/adr/0034): `installed`,
+  /// a Node's reason (`real_device`, `user_ca`, ...), `ios_profile` or `unknown`; null when the
+  /// session did not capture. Its Network panel words what to do about HTTPS it could not read.
+  captureCa             String?   @map("capture_ca")
   /// `test`, or `manual`: the dashboard's take control. A manual row is session history only once
   /// kept (`keptAt` set); unkept ones are hidden and purged after a grace period. A partial index
   /// on unkept manual rows (raw SQL in its migration) serves the purge sweep.

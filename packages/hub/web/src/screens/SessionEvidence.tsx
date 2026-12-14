@@ -1729,7 +1729,12 @@ export function SessionEvidence({
           )}
           {tab === 'network' && (
             <>
-              <NetworkPanel sessionId={session.id} running={running} />
+              <NetworkPanel
+                sessionId={session.id}
+                running={running}
+                udid={session.udid}
+                captureCa={session.captureCa ?? null}
+              />
             </>
           )}
           {tab === 'performance' && (

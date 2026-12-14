@@ -43,6 +43,7 @@ import {
 import type { HarHeader, HarRow, HarTimings } from '../har';
 import { CARD, formatSize, sectionHead } from './SessionEvidence';
 import { useMe } from '../LoginGate';
+import { captureHint } from '../captureHint';
 
 /** Rows drawn at once; a filter narrows a longer capture. */
 const MAX_ROWS = 500;
@@ -90,7 +91,19 @@ type LiveState = 'waiting' | 'live' | 'unsupported' | 'off';
 
 const rowKey = (r: HarRow) => r.id ?? `#${r.index}`;
 
-export function NetworkPanel({ sessionId, running }: { sessionId: string; running: boolean }) {
+export function NetworkPanel({
+  sessionId,
+  running,
+  udid,
+  captureCa,
+}: {
+  sessionId: string;
+  running: boolean;
+  /** The session's device, named in the setup command a phone that is not set up needs. */
+  udid: string;
+  /** How the device trusted the capture CA (`captureHint`); null for an older session. */
+  captureCa: string | null;
+}) {
   const { can } = useMe();
   const allowed = can('devices:control');
   const [captures, setCaptures] = useState<SessionArtifact[] | null>(null);
@@ -327,6 +340,7 @@ export function NetworkPanel({ sessionId, running }: { sessionId: string; runnin
   }
   const failedCount = (current ?? []).filter(harRequestFailed).length;
   const undecrypted = (current ?? []).filter(harNotDecrypted).length;
+  const hint = captureHint(captureCa, udid);
   // Response bodies only: request bodies and headers are not counted, and some rows say no size.
   const sized = (current ?? []).filter((r) => r.size !== null);
   const bodyBytes = sized.reduce((n, r) => n + (r.size ?? 0), 0);
@@ -440,11 +454,16 @@ export function NetworkPanel({ sessionId, running }: { sessionId: string; runnin
         {undecrypted > 0 && (
           <p className="m-0 max-w-[80ch] text-[13px] leading-5 text-text-secondary">
             {undecrypted === 1
-              ? '1 connection was not decrypted: the app did not trust the lab’s certificate, so the Node passed that host through unread from then on. To read its HTTPS'
-              : `${undecrypted} connections were not decrypted: the app did not trust the lab’s certificate, so the Node passed those hosts through unread from then on. To read their HTTPS`}
-            , install the CA certificate on the phone and let the app trust user certificates in its
-            network security config. A rooted emulator below Android 14 trusts it on its own, so
-            there an app that still refuses it pins its certificates.
+              ? '1 connection was not decrypted: the app did not trust the lab’s certificate, so the Node passed that host through unread from then on. '
+              : `${undecrypted} connections were not decrypted: the app did not trust the lab’s certificate, so the Node passed those hosts through unread from then on. `}
+            {hint.lead}
+            {hint.command && (
+              <>
+                {' '}
+                <code className="font-mono text-[12px] text-text-primary">{hint.command}</code>{' '}
+              </>
+            )}
+            {hint.rest}
           </p>
         )}
         {current === null && (

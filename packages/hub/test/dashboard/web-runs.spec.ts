@@ -164,7 +164,12 @@ describe('History sessions from GET /v1/sessions (runModel.ts)', () => {
       performance: null,
       mine: false,
       origin: 'test',
+      captureCa: null,
     });
+  });
+
+  it("keeps how a capturing session's device trusted the capture CA, for its Network panel", () => {
+    expect(runSessionOf(raw({ captureCa: 'user_ca' })).captureCa).to.equal('user_ca');
   });
 
   it('keeps the failure category, for the Failure column (docs/adr/0036)', () => {

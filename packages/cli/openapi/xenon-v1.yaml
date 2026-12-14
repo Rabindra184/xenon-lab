@@ -8121,6 +8121,7 @@ components:
         - recording
         - tags
         - origin
+        - captureCa
       properties:
         id: { type: string }
         name: { type: [string, 'null'] }
@@ -8163,6 +8164,10 @@ components:
           type: boolean
           description: >-
             The caller started this session (listings only); the dashboard offers the read-only inspector on a running one (ADR-0042)
+        captureCa:
+          type: [string, 'null']
+          description: >-
+            How a capturing session's device trusted the Node's capture CA (ADR-0034): `installed`, a Node's reason (`real_device`, `android_14_or_later`, `no_root`, `install_failed`, `user_ca`), `ios_profile`, or `unknown` (an older Node); null when the session did not capture
 
     RunList:
       type: object

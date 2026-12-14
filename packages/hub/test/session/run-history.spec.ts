@@ -93,6 +93,7 @@ describe('Session history filters and export', () => {
       recording: false,
       tags: [],
       origin,
+      captureCa: null,
     });
     const [header, test, manual] = sessionsCsv([row('test'), row('manual')])
       .trim()
