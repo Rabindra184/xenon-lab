@@ -113,8 +113,9 @@ Node's network or the Hub's through a tunnel.
   session before Appium starts.
 
 - After allocation the device's Node must list `network.tunnel` in `supported_commands`, and the
-  device must be Android. Otherwise the session ends (`network_tunnel_unsupported`) before Appium
-  starts. It never runs silently without the tunnel. This is not a failed grant (only `lease.grant`
+  device must be Android, or a real iPhone set up for routing that lists `network.tunnel` as a
+  device capability (amendment 2026-12-15). Otherwise the session ends
+  (`network_tunnel_unsupported`) before Appium starts. It never runs silently without the tunnel. This is not a failed grant (only `lease.grant`
   failures count toward quarantine), so it can't quarantine a device.
 - The tunnel rides in `automation.start` params (`network: {channel_id, hosts, ports, proxy}`), not
   in a new `/ws/nodes` message type, which a Hub that doesn't know it would answer by closing the

@@ -21,13 +21,15 @@ connection drops. Start your sessions with:
 }
 ```
 
-- On iOS use `"platformName": "iOS"` and `xenon:networkTunnel` only, for example `--allow staging.corp.example:443`.
-- `xenon:networkTunnel` makes the phone use the tunnel as its HTTP proxy. Hosts you did not
-  `--allow` are refused on the phone while the session runs. Allow `*:*` to send all of its web
-  traffic through your machine.
-- `xenon:networkPorts` forwards the phone's `localhost:<port>` to your `localhost:<port>`. Each
-  port must be allowed as `localhost:<port>`.
-- `"xenon:networkProxy": false` forwards ports only.
+- `xenon:networkTunnel` makes the phone use the tunnel as its HTTP proxy. On Android, hosts you
+  did not `--allow` are refused on the phone while the session runs; on iOS they go out through
+  the lab's network as usual, and only the hosts you allowed go through the tunnel. Either way,
+  allow `*:*` to send all of the phone's web traffic through your machine.
+- `xenon:networkPorts` (Android only) forwards the phone's `localhost:<port>` to your
+  `localhost:<port>`. Each port must be allowed as `localhost:<port>`.
+- `"xenon:networkProxy": false` (Android only) forwards ports only.
+- On iOS use `"platformName": "iOS"` and `xenon:networkTunnel` only, for example with
+  `--allow staging.corp.example:443`.
 
 Rules:
 

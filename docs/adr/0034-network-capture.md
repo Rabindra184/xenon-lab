@@ -402,6 +402,8 @@ amendment 2026-12-15). One session holds the port, and may hold capture and tunn
   and sent direct.
 - The relay closing does not return the port to idle: allowed hosts answer 502 until the session
   ends. The port, PAC, token and allow-list rules above are unchanged.
+- Tunnel-only connections share the idle limits (256 per phone, closed after 10 minutes with no
+  bytes either way); capture holds do not.
 
 ### Amendment 2026-12-14: a user CA on real Android phones
 

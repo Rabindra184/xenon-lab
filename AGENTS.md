@@ -373,8 +373,8 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `--allow` list; an Appium session of the tunnel's creator (no admin exception) passes
   `xenon:networkTunnel` (and `xenon:networkPorts`), and the Android phone's `http_proxy` and
   `adb reverse` point at per-session Node listeners relayed over `/ws/nodes/net/:id`. The Hub
-  never dials a target; the Node does only for a capturing session (below). An iPhone set up for capture gets the proxy
-  (ADR-0025, amended), never ports.
+  never dials a target; the Node does only for a capturing session (below). An iPhone set up for
+  capture gets the proxy (ADR-0025, amended), never ports.
 - **Network capture** (ADR-0034, `crates/xenon-node/src/capture.rs`,
   `automation/networkCapture.ts`): `xenon:networkCapture` (the plugin's `xe:interceptor`) puts a
   hyper-based proxy behind the phone's proxy port, the tunnel's records restoring it. HTTPS is
