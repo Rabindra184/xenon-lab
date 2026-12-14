@@ -407,6 +407,11 @@ function framesOf(ws: WebSocket): Frame[] {
       });
 
       it('ends, unquarantined, a session naming no platform on an iPhone that cannot serve its tunnel', async () => {
+        const startsOnIphone = () =>
+          node.commands.filter(
+            (c) => c.command_type === 'automation.start' && c.device_udid === 'iphone-tun',
+          ).length;
+        const startsBefore = startsOnIphone();
         const id = await tunnelOf(owner.headers);
         await attach(id, owner.key, ['*:*']);
         // Naming no platform skips the iOS checks made before the lease; the grant still checks.
@@ -439,10 +444,7 @@ function framesOf(ws: WebSocket): Frame[] {
           node.inventory(inventory(true));
           await until('iPhone set up again', () => iphoneLists('network.tunnel'));
         }
-        const automationStarts = node.commands.filter(
-          (c) => c.command_type === 'automation.start' && c.device_udid === 'iphone-tun',
-        );
-        expect(automationStarts).to.have.length(0);
+        expect(startsOnIphone()).to.equal(startsBefore);
       });
 
       it("routes an iPhone's stream to the owner's client when the iPhone lists network.tunnel", async () => {

@@ -1214,13 +1214,9 @@ export class AutomationService {
       ) {
         return webdriverError(400, 'invalid argument', NO_IPHONE_CAPTURES);
       }
-      const listed = requested['xenon:capabilities'];
-      const list = Array.isArray(listed)
-        ? listed
-        : typeof listed === 'string'
-          ? listed.split(',').map((c) => c.trim())
-          : [];
-      requested['xenon:capabilities'] = [...new Set([...list, CAPTURE_CAPABILITY])];
+      requested['xenon:capabilities'] = [
+        ...new Set([...capabilityList(requested['xenon:capabilities']), CAPTURE_CAPABILITY]),
+      ];
     }
     // Autowait (catalogue AUT-013), checked before any device is leased.
     const autowait = parseAutowait(requested['xenon:autowait']);
@@ -1259,13 +1255,12 @@ export class AutomationService {
         }
         // On an iPhone the tunnel is the device's own capability (Android's stays the Node's):
         // an older Node never lists it on an iPhone, so its iPhones are never matched.
-        const listed = requested['xenon:capabilities'];
-        const list = Array.isArray(listed)
-          ? listed
-          : typeof listed === 'string'
-            ? listed.split(',').map((c) => c.trim())
-            : [];
-        requested['xenon:capabilities'] = [...new Set([...list, NETWORK_TUNNEL_CAPABILITY])];
+        requested['xenon:capabilities'] = [
+          ...new Set([
+            ...capabilityList(requested['xenon:capabilities']),
+            NETWORK_TUNNEL_CAPABILITY,
+          ]),
+        ];
       }
       const use = await this.networkTunnels.authorizeUse(principal, network.tunnelId);
       if (!use.ok) {

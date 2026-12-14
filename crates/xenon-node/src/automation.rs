@@ -116,6 +116,10 @@ const IOS_NOT_SET_UP: &str = "this iPhone is not set up for network capture";
 pub const IOS_NOT_SET_UP_FOR_ROUTING: &str =
     "the iPhone is not set up for network routing (xenon-node ios-capture-setup)";
 
+/// Why an iPhone tunnel without its proxy is refused: the proxy port is the tunnel's only way in.
+const IOS_TUNNEL_NEEDS_PROXY: &str =
+    "an iPhone's tunnel needs the proxy (proxy: false is not available on iOS)";
+
 /// A session's capture, its session id, and where its HAR goes.
 struct CaptureRun {
     capture: Arc<crate::capture::Capture>,
@@ -776,21 +780,32 @@ impl Automation {
             .get("platform")
             .and_then(Value::as_str)
             .is_some_and(|p| p.eq_ignore_ascii_case("ios"));
+        // An iPhone's tunnel is its own proxy port (the Hub refuses these first): the phone
+        // sends localhost straight to itself, and has no other way into the tunnel. Checked
+        // before parsing, which would call `proxy: false` with no ports a request for nothing.
+        let network = command.params.get("network");
+        let has_ports = network
+            .and_then(|n| n.get("ports"))
+            .and_then(Value::as_array)
+            .is_some_and(|p| !p.is_empty());
+        let proxy_off = network
+            .and_then(|n| n.get("proxy"))
+            .and_then(Value::as_bool)
+            == Some(false);
+        if ios && has_ports {
+            return CommandResult::error(
+                id,
+                "invalid_params",
+                "network ports are not available on iOS, only its proxy: the phone sends localhost directly (ADR-0025)",
+            );
+        }
+        if ios && proxy_off {
+            return CommandResult::error(id, "invalid_params", IOS_TUNNEL_NEEDS_PROXY);
+        }
         let net = match net_tunnel::parse_request(&command.params) {
             Ok(net) => net,
             Err(e) => return CommandResult::error(id, "invalid_params", format!("{e:#}")),
         };
-        // An iPhone's tunnel is its own proxy port (the Hub refuses these first): the phone
-        // sends localhost straight to itself, and has no other way into the tunnel.
-        if let Some(request) = net.as_ref().filter(|_| ios) {
-            if !request.ports.is_empty() || !request.proxy {
-                return CommandResult::error(
-                    id,
-                    "invalid_params",
-                    "network ports are not available on iOS, only its proxy: the phone sends localhost directly (ADR-0025)",
-                );
-            }
-        }
         let capture = match crate::capture::parse_config(&command.params) {
             Ok(c) => c,
             Err(e) => return CommandResult::error(id, "invalid_params", format!("{e:#}")),
@@ -2294,15 +2309,25 @@ mod tests {
     }
 
     /// The phone sends localhost straight to itself and has no switch for the proxy: an iPhone
-    /// tunnel is its proxy only.
+    /// tunnel is its proxy only, and each refusal says which rule it broke.
     #[tokio::test]
-    async fn an_iphone_tunnel_with_ports_is_refused() {
+    async fn an_iphone_tunnel_with_ports_or_without_its_proxy_is_refused() {
         let udid = "00008150-PORTS";
         let (hub_url, mut seen) = net_hub().await;
         let (automation, _proxies, _dir) = ios_node(udid, true, true, &hub_url);
-        for network in [
-            json!({ "channel_id": "n-1", "hosts": ["staging.corp:443"], "ports": [3000] }),
-            json!({ "channel_id": "n-1", "hosts": ["staging.corp:443"], "ports": [3000], "proxy": false }),
+        for (network, says) in [
+            (
+                json!({ "channel_id": "n-1", "hosts": ["staging.corp:443"], "ports": [3000] }),
+                "network ports are not available on iOS",
+            ),
+            (
+                json!({ "channel_id": "n-1", "hosts": ["staging.corp:443"], "ports": [3000], "proxy": false }),
+                "network ports are not available on iOS",
+            ),
+            (
+                json!({ "channel_id": "n-1", "hosts": ["staging.corp:443"], "proxy": false }),
+                IOS_TUNNEL_NEEDS_PROXY,
+            ),
         ] {
             let error = automation
                 .clone()
@@ -2311,11 +2336,7 @@ mod tests {
                 .error
                 .expect("refused");
             assert_eq!(error.code, "invalid_params", "{}", error.message);
-            assert!(
-                error.message.contains("not available on iOS"),
-                "{}",
-                error.message
-            );
+            assert!(error.message.contains(says), "{}", error.message);
         }
         assert!(seen.try_recv().is_err(), "a channel was opened");
     }
