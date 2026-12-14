@@ -163,6 +163,25 @@ pub async fn run_setup(adb: &str, state_path: &Path, serial: &str) -> Result<Str
     if !pushed.ok {
         anyhow::bail!("could not push the CA to {serial}: {}", pushed.text());
     }
+    // Samsung's certificate picker lists only files the media index has seen, and a file pushed
+    // over adb is not indexed until something asks; without this it shows "No files". Best
+    // effort: a phone that ignores the broadcast still finds the file through another picker.
+    let scan_uri = format!("file://{PHONE_CA_PATH}");
+    let _ = adb_run(
+        adb,
+        &[
+            "-s",
+            serial,
+            "shell",
+            "am",
+            "broadcast",
+            "-a",
+            "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+            "-d",
+            &scan_uri,
+        ],
+    )
+    .await;
     // Some phones exit 0 with "Error: Activity not started", so the words count as well.
     let settings = match adb_run(
         adb,
@@ -348,6 +367,9 @@ mod tests {
             "-s S9 push {} /sdcard/Download/xenon-capture-ca.crt",
             pem.display()
         )));
+        assert!(f.log().contains(
+            "-s S9 shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Download/xenon-capture-ca.crt"
+        ));
         assert!(f
             .log()
             .contains("-s S9 shell am start -a android.settings.SECURITY_SETTINGS"));
