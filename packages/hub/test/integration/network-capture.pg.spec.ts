@@ -58,6 +58,7 @@ const PEM =
   async function start(
     capabilities: string[] = ['automation.start', 'network.capture'],
     supportedCommands = COMMANDS,
+    platform: 'android' | 'ios' = 'android',
   ) {
     const app = express();
     server = http.createServer(app);
@@ -96,7 +97,7 @@ const PEM =
       captureCaPem: PEM,
     });
     const stored = once(gateway, 'inventory');
-    node.inventory([{ udid: 'pixel', capabilities }] as any);
+    node.inventory([{ udid: 'pixel', platform, capabilities }] as any);
     await stored;
   }
 
@@ -234,10 +235,6 @@ const PEM =
 
   it('refuses what cannot be captured, leasing nothing', async () => {
     await start();
-    const ios = await open({ platformName: 'iOS', 'xe:interceptor': { enabled: true } }).expect(
-      400,
-    );
-    expect(ios.body.value.message).to.contain('Android');
     const offline = await open({ 'xe:interceptor': {}, 'xe:networkProfile': 'Offline' }).expect(
       400,
     );
@@ -251,6 +248,56 @@ const PEM =
     const id = (await open({}).expect(200)).body.value.sessionId;
     await script(id, 'getRequests').expect(400);
     await quit(id);
+  });
+
+  it('asks for network.capture on an iPhone too, and matches only an iPhone that lists it', async () => {
+    await start(['automation.start'], COMMANDS, 'ios');
+    // No iPhone of the organisation is set up: refused at once, not queued to time out.
+    const asked = Date.now();
+    const without = await open({
+      platformName: 'iOS',
+      'xenon:queueTimeoutMs': 30_000,
+      'xe:interceptor': { enabled: true },
+    }).expect(400);
+    expect(Date.now() - asked).to.be.below(5_000);
+    expect(without.body.value.error).to.equal('invalid argument');
+    expect(without.body.value.message).to.equal(
+      'No iPhone here is set up for network capture: run xenon-node ios-capture-setup --udid <udid> on its Node and follow the steps it prints (docs/adr/0034)',
+    );
+    expect(node.commands.filter((c) => c.command_type === 'lease.grant')).to.have.length(0);
+    await node.crash();
+    await gateway.close();
+    await new Promise((resolve) => server.close(resolve));
+    await db.sessionRequest.deleteMany();
+    await start(['automation.start', 'network.capture'], COMMANDS, 'ios');
+    const id = (
+      await open({ platformName: 'iOS', 'xe:interceptor': { enabled: true } }).expect(200)
+    ).body.value.sessionId;
+    const started = node.commands.find((c) => c.command_type === 'automation.start');
+    expect(started?.params.capture).to.be.an('object');
+    await quit(id).expect(200);
+  });
+
+  it('queues an iPhone capture while the set-up iPhone is busy', async () => {
+    await start(['automation.start', 'network.capture'], COMMANDS, 'ios');
+    const first = (
+      await open({ platformName: 'iOS', 'xe:interceptor': { enabled: true } }).expect(200)
+    ).body.value.sessionId;
+    const second = await open({ platformName: 'iOS', 'xe:interceptor': { enabled: true } });
+    // Waited its 1.5 s in the queue: not the refusal of a lab with no set-up iPhone.
+    expect(second.status).to.not.equal(400);
+    expect(JSON.stringify(second.body)).to.not.contain('ios-capture-setup');
+    await quit(first).expect(200);
+  });
+
+  it('records how an iPhone trusts the capture CA in the audit trail', async () => {
+    await start(['automation.start', 'network.capture'], COMMANDS, 'ios');
+    const id = (
+      await open({ platformName: 'iOS', 'xe:interceptor': { enabled: true } }).expect(200)
+    ).body.value.sessionId;
+    const entry = audited.find((e) => e.action === 'session.network_capture');
+    expect(entry?.detail).to.include({ caInstalled: false, caReason: 'ios_profile' });
+    await quit(id).expect(200);
   });
 
   it('never runs a capturing session uncaptured', async () => {

@@ -276,6 +276,9 @@ function runVision(
 const SESSION_METRICS_CAPABILITY = 'session.metrics';
 /** How long a Node may take over a network profile: its own bound is 45 s (docs/adr/0049). */
 const NETWORK_TIMEOUT_MS = 60_000;
+/** Why a capture on an iPhone is refused before any device is leased. */
+const NO_IPHONE_CAPTURES =
+  'No iPhone here is set up for network capture: run xenon-node ios-capture-setup --udid <udid> on its Node and follow the steps it prints (docs/adr/0034)';
 /** Why a Node did not put its capture CA in a device's trust store (XEN-136). */
 const CA_REASONS: ReadonlySet<string> = new Set([
   'real_device',
@@ -1181,6 +1184,12 @@ export class AutomationService {
     if (capture) {
       const why = captureRefusal(requested);
       if (why) return webdriverError(400, 'invalid argument', why);
+      // Refused here rather than queued to time out: an iPhone captures only once set up by
+      // hand, so with none set up no wait can help. One set up but busy still queues.
+      const platform = String(requested.platformName ?? requested['appium:platformName'] ?? '');
+      if (platform.toLowerCase() === 'ios' && !(await this.anyIphoneCaptures(principal.orgId))) {
+        return webdriverError(400, 'invalid argument', NO_IPHONE_CAPTURES);
+      }
       const listed = requested['xenon:capabilities'];
       const list = Array.isArray(listed)
         ? listed
@@ -1744,7 +1753,13 @@ export class AutomationService {
       }
     }
     if (capture) {
-      this.auditCapture(principal, outcome.sessionId, capture as CaptureParams, captureAnswer);
+      this.auditCapture(
+        principal,
+        outcome.sessionId,
+        capture as CaptureParams,
+        captureAnswer,
+        outcome.device.platform,
+      );
     }
     if (profile && profile !== 'Normal') {
       const session = this.active.get(appiumId)!;
@@ -3429,17 +3444,24 @@ export class AutomationService {
   /**
    * A capture start, in the audit trail of the session's creator (docs/adr/0034), with whether
    * the Node put its CA in the device's trust store (an older Node says nothing: not installed).
+   * An iPhone trusts it through the profile its setup made, never at a start: `ios_profile`, the
+   * Hub's own reason, not one a Node answers.
    */
   private auditCapture(
     principal: Principal,
     sessionId: string,
     capture: CaptureParams,
     answer: nodeProtocol.CaptureStartAnswer | undefined,
+    platform: string | null | undefined,
   ): void {
     const caInstalled = answer?.ca === 'installed';
     // The schema already limits the reason; the audit trail takes nothing else either way.
     const caReason =
-      !caInstalled && answer?.reason && CA_REASONS.has(answer.reason) ? answer.reason : undefined;
+      (platform ?? '').toLowerCase() === 'ios'
+        ? 'ios_profile'
+        : !caInstalled && answer?.reason && CA_REASONS.has(answer.reason)
+          ? answer.reason
+          : undefined;
     void this.audit
       ?.record({
         orgId: principal.orgId,
@@ -3797,6 +3819,18 @@ export class AutomationService {
       socket.send(JSON.stringify(request));
     });
     return answered.then((reply) => ({ reply, requestId: id }));
+  }
+
+  /** Whether any iPhone of the organisation is offered for capture, in any state. */
+  private async anyIphoneCaptures(orgId: string): Promise<boolean> {
+    // Whatever their state: a set-up iPhone that is leased, cleaning or offline is waited for.
+    const rows: { reportedCapabilities: string | null }[] = await this.db.device.findMany({
+      where: { organizationId: orgId, platform: { equals: 'ios', mode: 'insensitive' } },
+      select: { reportedCapabilities: true },
+    });
+    return rows.some((row) =>
+      parseCapabilities(row.reportedCapabilities)?.includes(CAPTURE_CAPABILITY),
+    );
   }
 
   /**

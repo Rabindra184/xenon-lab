@@ -820,7 +820,8 @@ rewriteRequest | rewriteResponse }`), `removeMock { id }`, `clearMocks`, `getMoc
   decrypted; without them, Google and Android system endpoints (`*.googleapis.com`,
   `*.google.com`, `*.gstatic.com`, `*.android.com`, `*.googleusercontent.com`, `*.gvt1.com`,
   `*.gvt2.com`, `*.ggpht.com`, `*.youtube.com`) are passed through untouched and appear only as
-  pass-through entries. The `session.network_capture` audit says `caInstalled` (and `caReason`).
+  pass-through entries. The `session.network_capture` audit says `caInstalled` (and `caReason`; `ios_profile` for an
+  iPhone, which trusts the CA through its setup's profile).
 
 ## Lab operations — `/xenon/api/v1/lab`, `/xenon/api/v1/metrics` (Built, ADR-0033)
 

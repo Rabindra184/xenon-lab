@@ -17,6 +17,15 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Added
 
+- **Network capture on real iPhones** (DBG-009, ADR-0034 amended 2026-12-13). A session asks as
+  on Android (`xenon:networkCapture`, the plugin's `xe:interceptor`) and gets the same HAR, live
+  view and scripts. Each iPhone is set up once: `xenon-node ios-capture-setup --udid <udid>`
+  prints its PAC URL (with a secret made for that phone) and writes the CA profile; the phone's
+  Wi-Fi proxy is set to Automatic with that URL and the profile trusted. The Node serves the PAC
+  and one proxy port per phone on `XENON_IOS_CAPTURE_BIND` (only to `XENON_IOS_CAPTURE_ALLOW`);
+  between sessions a phone's traffic passes through untouched. An iOS session asking for capture
+  where no iPhone is set up is refused at once, naming the setup command. The PAC's fallback to a
+  direct connection with the Node down is not yet measured on a real iPhone.
 - **A test's own log on the session page.** `xenon: debug` takes an optional level
   (`{ message, level }`: `debug`, `info`, `warn` or `error`; `warning` reads as `warn`, any other
   word is refused), kept in the note's `detail`. The Logs tab lists every line the test wrote as a

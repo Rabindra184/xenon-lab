@@ -143,10 +143,15 @@ export function requestedCapture(
   };
 }
 
-/** Why capture cannot be had with the rest of the session, or null. */
+/**
+ * Why capture cannot be had with the rest of the session, or null. The platform is not a reason:
+ * only a device whose Node lists `network.capture` is matched (an iPhone set up for it, ADR-0034).
+ */
 export function captureRefusal(caps: Record<string, unknown>): string | null {
-  if (String(caps.platformName ?? caps['appium:platformName'] ?? '').toLowerCase() === 'ios') {
-    return 'Network capture needs an Android device: no proxy can be set on an iPhone (docs/adr/0034)';
+  const platform = String(caps.platformName ?? caps['appium:platformName'] ?? '').toLowerCase();
+  if (platform === 'ios' && String(caps['xenon:deviceType'] ?? '').toLowerCase() === 'simulator') {
+    // No simulator lists network.capture: refused here rather than queued to time out.
+    return 'Network capture is not available on iOS simulators, only on iPhones set up for it (docs/adr/0034)';
   }
   const profile = caps['xenon:networkProfile'];
   if (profile === 'Offline') {

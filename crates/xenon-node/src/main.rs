@@ -46,6 +46,12 @@
 //!
 //! `xenon-node run-test <test.yaml> --udid <udid>` runs a Xenon test on a local device with the
 //! native agents instead (src/native, ADR-0009).
+//!
+//! `xenon-node ios-capture-setup --udid <udid> [--out <dir>]` sets an iPhone up for network
+//! capture through this Node (ios_proxy.rs): run it with the Node's own environment
+//! (XENON_NODE_STATE or XENON_NODE_NAME, and XENON_IOS_CAPTURE_*). It writes the capture CA
+//! profile to <dir> (default: the current directory) and prints the phone's port, PAC URL and
+//! steps. No Hub connection or lease is needed, and the running Node takes it in without a restart.
 
 use anyhow::Result;
 use tokio::sync::watch;
@@ -60,6 +66,7 @@ use xenon_node::{
 async fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let run_test = args.first().map(String::as_str) == Some("run-test");
+    let ios_setup = args.first().map(String::as_str) == Some("ios-capture-setup");
     // The log filter is the log's alone, so RUST_LOG never decides what spans are exported; the
     // Node's own spans (telemetry::TARGET) never show in the log.
     let log = telemetry::log_layer(
@@ -70,7 +77,7 @@ async fn main() -> Result<()> {
     // Logged once the log is up. Never the endpoint itself: it may carry credentials.
     let mut spans_failed = None;
     let mut exporting_to = None;
-    let telemetry = if !run_test && telemetry::enabled(telemetry::process_env) {
+    let telemetry = if !run_test && !ios_setup && telemetry::enabled(telemetry::process_env) {
         match telemetry::endpoint(telemetry::process_env) {
             Err(why) => {
                 spans_failed = Some(why);
@@ -98,9 +105,34 @@ async fn main() -> Result<()> {
         info!(collector = to, "exporting OpenTelemetry spans");
     }
 
+    // Before anything opens a socket. A failure leaves the limit as it was: worth a warning, not
+    // a refusal to start.
+    #[cfg(unix)]
+    if !run_test && !ios_setup {
+        match xenon_node::limits::raise_open_files_limit() {
+            Ok((before, after)) if after != before => {
+                info!(before, after, "raised the open files limit")
+            }
+            Ok((_, after)) => info!(limit = after, "open files limit"),
+            Err(e) => warn!("cannot raise the open files limit: {e}"),
+        }
+    }
+
     if run_test {
         let code = native::cli(&args[1..]).await?;
         std::process::exit(code);
+    }
+    if ios_setup {
+        match ios_capture_setup(&args[1..]) {
+            Ok(text) => {
+                print!("{text}");
+                return Ok(());
+            }
+            Err(e) => {
+                eprintln!("xenon-node ios-capture-setup: {e:#}");
+                std::process::exit(2);
+            }
+        }
     }
 
     let result = run_agent().await;
@@ -232,4 +264,34 @@ async fn merge_inventories(
             changed = ios.changed(), if ios.has_changed().is_ok() => if changed.is_err() { continue },
         }
     }
+}
+
+const IOS_SETUP_USAGE: &str = "usage: xenon-node ios-capture-setup --udid <udid> [--out <dir>]";
+
+/// Set an iPhone up for network capture through this Node; the text to print.
+fn ios_capture_setup(args: &[String]) -> Result<String> {
+    let (mut udid, mut out) = (None, None);
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--udid" => udid = args.next().cloned(),
+            "--out" => out = args.next().map(std::path::PathBuf::from),
+            "-h" | "--help" => return Ok(format!("{IOS_SETUP_USAGE}\n")),
+            other => anyhow::bail!("unexpected argument {other:?}\n{IOS_SETUP_USAGE}"),
+        }
+    }
+    let udid = udid.ok_or_else(|| anyhow::anyhow!("--udid is required\n{IOS_SETUP_USAGE}"))?;
+    let ios = xenon_node::ios_proxy::parse_config(|name| std::env::var(name).ok())?.ok_or_else(
+        || {
+            anyhow::anyhow!(
+                "iOS capture is off: set XENON_IOS_CAPTURE_BIND and XENON_IOS_CAPTURE_ALLOW as the Node has them"
+            )
+        },
+    )?;
+    let host = xenon_node::ios_proxy::proxy_host()
+        .ok_or_else(|| anyhow::anyhow!("this machine has no name phones can reach"))?;
+    let name = config::node_name()?;
+    let state_path = config::state_path(&name)?;
+    let out = out.unwrap_or_else(|| std::path::PathBuf::from("."));
+    xenon_node::ios_proxy::run_setup(&state_path, &name, &ios, &host, &udid, &out)
 }

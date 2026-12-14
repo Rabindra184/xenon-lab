@@ -186,6 +186,56 @@ cargo run --example net_tunnel -- --serial <serial> --channel <ws url> --state <
 
 `--channel` must be a relay in front of `xenon-tunnel`. Not on iOS.
 
+## Network capture on iPhones (ADR-0034)
+
+A real iPhone is captured per session (`xenon:networkCapture`) through a proxy on the Mac mini that
+the phone is set up to use once. Off unless `XENON_IOS_CAPTURE_BIND` is set.
+
+| Variable                     | Meaning                                                                                                                      |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `XENON_IOS_CAPTURE_BIND`     | The Mac mini's LAN address the PAC server and the phone ports listen on                                                      |
+| `XENON_IOS_CAPTURE_ALLOW`    | Addresses or CIDRs of the phones' network, comma separated; required                                                         |
+| `XENON_IOS_CAPTURE_PORTS`    | One port per phone, `19100-19199` by default                                                                                 |
+| `XENON_IOS_CAPTURE_PAC_PORT` | The PAC server's port, 19099 by default, outside the range above                                                             |
+| `XENON_IOS_CAPTURE_PRIVATE`  | On with `_BIND`: private hosts proxied and captured; `0`/`false`/`off`/`no` send them direct; an unknown word stops the Node |
+
+Per phone, once. Start the Node first (it creates its capture CA), then run, as the Node's user and
+with the Node's environment (the state path and the variables above; a launchd service's
+environment is not your shell's):
+
+```bash
+xenon-node ios-capture-setup --udid <udid> [--out <dir>]
+```
+
+It prints the phone's port and PAC URL and writes `<udid>-capture-ca.mobileconfig`. It works while
+the Node runs. The PAC URL ends in a secret made for that phone (`/ios/<udid>/<token>.pac`): keep
+it to the phone, since anyone on the phones' network with it could take the phone's port. Setting
+the phone up again makes a new one. On the phone:
+
+1. Join the Wi-Fi network the Mac mini is on (the PAC URL uses its Bonjour `.local` name).
+2. Settings > Wi-Fi > (i) > Configure Proxy > Automatic, with the printed PAC URL. Tap Save and
+   check the network's page then reads Configure Proxy: Automatic (leaving without Save keeps Off).
+3. Install the profile (AirDrop it to the phone, then Settings > General > VPN & Device
+   Management) and turn on full trust for it in Settings > General > About > Certificate Trust
+   Settings.
+4. Turn cellular data off (it bypasses the proxy), and Auto-Join on for that Wi-Fi.
+
+Turn the phone's Wi-Fi off and on: once it has fetched its PAC the Node offers it for capture. Run
+setup again after the Node's capture CA changes (a Node revoke, a new state file; the Node's log
+says so), for phones set up before the CA's certificate was kept in `<state>.capture-ca.pem`, and
+when a phone moves to another Node. A phone that neither fetched its PAC nor used its port for 30
+days is forgotten.
+
+Traffic of a phone with no capturing session passes through untouched, never decrypted, recorded
+or logged; Apple's services, loopback and link-local addresses and the Mac mini (its `.local` name,
+`_BIND`, its interface addresses and its `hostname`) go direct. With `XENON_IOS_CAPTURE_PRIVATE=0`
+only private address literals, plain names and `*.local` go direct: a public-looking name that
+resolves to a private address is still proxied, and refused. An idle connection with no traffic
+for 10 minutes is closed, at most 256 are kept open per phone, and the Node raises its open-files
+limit at start. The
+PAC ends `; DIRECT` so the phone should stay online with the Node down; how fast iOS falls back is
+still to be measured on a real iPhone. Not built: simulators, HTTP/2 to the phone, QUIC, cellular.
+
 ## iOS (macOS hosts)
 
 - Discovery: USB iPhones through usbmuxd (`idevice_id`, `ideviceinfo`; `brew install

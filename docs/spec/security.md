@@ -249,6 +249,18 @@ This document states what protects that today, what does not yet, and the target
     Without `XENON_TRUST_PROXY` every request behind a proxy has the proxy's address. A change
     reaches another Hub within 10 s, and live connections at their next re-check.
 
+25. **A Node with iPhone capture listens on the lab's network** (ADR-0034, amendment
+    2026-12-13). With `XENON_IOS_CAPTURE_BIND` set the Node is no longer outbound only: it serves
+    a PAC server and one proxy port per set-up iPhone on that address. A connection is answered
+    only from inside `XENON_IOS_CAPTURE_ALLOW`; a PAC file only for the phone's own random token
+    (in its PAC URL, printed once by the setup); a phone's port only for the address that last
+    fetched that phone's PAC file. Anyone on the phones' network who learns a PAC URL can take
+    that phone's port until the phone fetches its PAC again. Every Wi-Fi connection of a set-up
+    phone passes through the Node, also between sessions: passed through untouched (never
+    decrypted, recorded or logged), through the address guards (the Node's own addresses and
+    loopback refused; private ones dialled unless `XENON_IOS_CAPTURE_PRIVATE` is off), at most
+    256 idle connections per phone, each closed after 10 quiet minutes.
+
 ## Target model (Planned)
 
 The feature catalogue makes organisations, users, RBAC, API keys with expiry and revocation
@@ -311,7 +323,7 @@ Authorisation is enforced in the Hub at the API, in `LeaseService` (who may leas
 
 ### Node security
 
-- Outbound-only connections (already true).
+- Outbound-only connections (true unless iPhone capture is on: known gap 25).
 - mTLS client certificates per Node, pinned at enrollment (Built, ADR-0016); rotation and
   revocation without re-enrollment (Planned).
 - Strict command allow-list (already true for the protocol); no remote shell.
