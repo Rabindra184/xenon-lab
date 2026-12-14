@@ -555,6 +555,58 @@ impl TunnelDialer {
     }
 }
 
+#[cfg(test)]
+impl TunnelDialer {
+    /// A dialer over a relay with no WebSocket behind it, for tests of what dials through it: the
+    /// returned end sees every OPEN and answers it.
+    pub(crate) fn fake(hosts: &[&str]) -> (TunnelDialer, FakeRelayEnd) {
+        let (out, out_rx) = mpsc::unbounded_channel();
+        let relay = Arc::new(Relay {
+            out,
+            slots: Mutex::new(HashMap::new()),
+            next: AtomicU32::new(1),
+            alive: AtomicBool::new(true),
+            hosts: hosts.iter().map(|h| HostRule::parse(h).unwrap()).collect(),
+        });
+        (TunnelDialer(relay.clone()), FakeRelayEnd { relay, out_rx })
+    }
+}
+
+/// The tester's side of a [`TunnelDialer::fake`].
+#[cfg(test)]
+pub(crate) struct FakeRelayEnd {
+    relay: Arc<Relay>,
+    out_rx: mpsc::UnboundedReceiver<WsMessage>,
+}
+
+#[cfg(test)]
+impl FakeRelayEnd {
+    /// The next OPEN the Node sent: its stream id and `host:port`.
+    pub(crate) async fn next_open(&mut self) -> (u32, String) {
+        loop {
+            let Some(WsMessage::Binary(data)) = self.out_rx.recv().await else {
+                panic!("the relay closed before an OPEN");
+            };
+            if let Some((FRAME_OPEN, id, payload)) = decode(&data) {
+                return (id, String::from_utf8_lossy(payload).into_owned());
+            }
+        }
+    }
+
+    pub(crate) fn accept(&self, id: u32) {
+        self.relay.on_frame(FRAME_OPENED, id, &[]);
+    }
+
+    pub(crate) fn refuse(&self, id: u32, reason: &str) {
+        self.relay.on_frame(FRAME_CLOSE, id, reason.as_bytes());
+    }
+
+    /// Whether the Node has sent nothing (no OPEN) since the last read.
+    pub(crate) fn saw_nothing(&mut self) -> bool {
+        self.out_rx.try_recv().is_err()
+    }
+}
+
 /// What serves the phone's proxy port when a session captures its traffic: given the bound
 /// listener, and the tunnel's dialer when the session has a tunnel.
 pub type ProxyServer =

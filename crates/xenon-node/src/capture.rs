@@ -777,8 +777,17 @@ impl<T: AsyncRead + AsyncWrite + Send + Unpin> Io for T {}
 /// private-network tunnel.
 #[derive(Clone)]
 pub enum Upstream {
-    Direct { allow_private: bool, own: OwnGuard },
+    Direct {
+        allow_private: bool,
+        own: OwnGuard,
+    },
     Tunnel(TunnelDialer),
+    /// The tunnel's hosts through it, every other host by `direct`: an iPhone's phone-wide proxy
+    /// carries all its traffic, but only the tunnel's hosts are private.
+    Split {
+        tunnel: TunnelDialer,
+        direct: Box<Upstream>,
+    },
 }
 
 /// Whether a direct upstream refuses this machine's own addresses (and loopback).
@@ -798,6 +807,13 @@ impl Upstream {
         Upstream::Direct { allow_private, own }
     }
 
+    pub fn split(tunnel: TunnelDialer, direct: Upstream) -> Self {
+        Upstream::Split {
+            tunnel,
+            direct: Box::new(direct),
+        }
+    }
+
     /// A byte stream to `host:port` with the time its name lookup took (none through a tunnel,
     /// whose far end looks it up), or why not. Direct: the address connected to is the one
     /// checked, never a second lookup.
@@ -807,14 +823,17 @@ impl Upstream {
         port: u16,
     ) -> std::result::Result<(Box<dyn Io>, Option<f64>), Failure> {
         match self {
-            Upstream::Tunnel(dialer) => dialer
-                .dial(host, port)
-                .await
-                .map(|s| (Box::new(s) as Box<dyn Io>, None))
-                .map_err(|reason| Failure {
-                    kind: "tunnel",
-                    reason,
-                }),
+            // Decided by the tunnel's own rule and never by whether the dial worked: an allowed
+            // host that fell back to a direct dial would reach a public host of that name (or leak
+            // the name to this machine's resolver) instead of the private one the tester meant.
+            Upstream::Split { tunnel, direct } => {
+                if tunnel.allows(host, port) {
+                    dial_tunnel(tunnel, host, port).await
+                } else {
+                    Box::pin(direct.dial(host, port)).await
+                }
+            }
+            Upstream::Tunnel(dialer) => dial_tunnel(dialer, host, port).await,
             Upstream::Direct { allow_private, own } => {
                 let looking = Instant::now();
                 let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
@@ -866,6 +885,21 @@ impl Upstream {
             }
         }
     }
+}
+
+async fn dial_tunnel(
+    dialer: &TunnelDialer,
+    host: &str,
+    port: u16,
+) -> std::result::Result<(Box<dyn Io>, Option<f64>), Failure> {
+    dialer
+        .dial(host, port)
+        .await
+        .map(|s| (Box::new(s) as Box<dyn Io>, None))
+        .map_err(|reason| Failure {
+            kind: "tunnel",
+            reason,
+        })
 }
 
 /// Run `fut` until it ends or `closed` is cancelled, whichever comes first.
@@ -2017,6 +2051,66 @@ fn fit(entries: Vec<Entry>, budget: usize, render: impl Fn(&[Entry], bool) -> Va
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn split_upstream_sends_allowed_hosts_through_the_tunnel() {
+        let (dialer, mut relay) = TunnelDialer::fake(&["staging.internal:443"]);
+        let upstream = Upstream::split(dialer, Upstream::direct(true, OwnGuard::Fixed(vec![])));
+        let dial = upstream.dial("staging.internal", 443);
+        let far_end = async {
+            let (id, target) = relay.next_open().await;
+            assert_eq!(target, "staging.internal:443");
+            relay.accept(id);
+        };
+        let (dialled, ()) = tokio::join!(dial, far_end);
+        let (_, dns) = dialled.expect("the tunnel dial");
+        assert!(dns.is_none(), "a tunnel's far end looks the name up");
+    }
+
+    #[tokio::test]
+    async fn split_upstream_sends_other_hosts_direct() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (dialer, mut relay) = TunnelDialer::fake(&["staging.internal:443"]);
+        let upstream = Upstream::split(dialer, Upstream::direct(true, OwnGuard::Off));
+        let (dialled, accepted) = tokio::join!(upstream.dial("127.0.0.1", port), listener.accept());
+        let (_, dns) = dialled.expect("the direct dial");
+        assert!(dns.is_some());
+        accepted.unwrap();
+        assert!(relay.saw_nothing(), "the tunnel was not asked");
+    }
+
+    #[tokio::test]
+    async fn split_upstream_never_retries_a_failed_tunnel_dial_direct() {
+        // "localhost" is in the tunnel and also reachable direct: only a fallback would connect.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (dialer, mut relay) = TunnelDialer::fake(&["localhost:*"]);
+        let upstream = Upstream::split(dialer, Upstream::direct(true, OwnGuard::Off));
+        let dial = upstream.dial("localhost", port);
+        let far_end = async {
+            let (id, _) = relay.next_open().await;
+            relay.refuse(id, "connection refused");
+        };
+        let (dialled, ()) = tokio::join!(dial, far_end);
+        let failure = dialled.err().expect("the tunnel refused");
+        assert_eq!(failure.kind, "tunnel");
+        let nothing = timeout(Duration::from_millis(200), listener.accept()).await;
+        assert!(nothing.is_err(), "nothing connected direct");
+    }
+
+    #[tokio::test]
+    async fn split_upstream_normalises_the_host() {
+        let (dialer, mut relay) = TunnelDialer::fake(&["staging.internal:443"]);
+        let upstream = Upstream::split(dialer, Upstream::direct(true, OwnGuard::Fixed(vec![])));
+        let dial = upstream.dial("Staging.Internal.", 443);
+        let far_end = async {
+            let (id, _) = relay.next_open().await;
+            relay.accept(id);
+        };
+        let (dialled, ()) = tokio::join!(dial, far_end);
+        assert!(dialled.is_ok());
+    }
 
     #[test]
     fn reads_user_ca_only_from_a_hub_that_sends_it() {
