@@ -114,7 +114,7 @@ struct CaptureRun {
     session_id: String,
     uploads: Option<Arc<Uploads>>,
     /// An iPhone's: its proxy port handed to this capture until the session ends.
-    phone: Option<crate::ios_listener::PhoneCapture>,
+    phone: Option<crate::ios_listener::PhoneHold>,
 }
 
 impl CaptureRun {
@@ -1092,7 +1092,7 @@ impl Automation {
                 // Before WebDriverAgent and Appium, so the app's first requests are the session's.
                 // Every way out of this start drops it, which lets the phone go.
                 let phone = match proxies {
-                    Some(proxies) => Some(proxies.capture(udid, capture.clone())?),
+                    Some(proxies) => Some(proxies.hold(udid, Some(capture.clone()), None)?),
                     None => None,
                 };
                 let uploads = self.evidence.as_ref().map(|e| e.uploads.clone());
@@ -2061,11 +2061,7 @@ mod tests {
             .await
             .error
             .expect("refused");
-        assert!(
-            error.message.contains("already captured"),
-            "{}",
-            error.message
-        );
+        assert!(error.message.contains("already held"), "{}", error.message);
         drop(held);
 
         let error = automation
@@ -2109,7 +2105,7 @@ mod tests {
             .unwrap()
         };
         let capture = new_capture("s-1");
-        let phone = proxies.capture(udid, capture.clone()).unwrap();
+        let phone = proxies.hold(udid, Some(capture.clone()), None).unwrap();
         let appium_dir = tempfile::tempdir().unwrap();
         let mut sessions = Sessions::default();
         sessions.live.insert(

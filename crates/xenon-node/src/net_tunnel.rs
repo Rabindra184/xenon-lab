@@ -601,6 +601,30 @@ impl FakeRelayEnd {
         self.relay.on_frame(FRAME_CLOSE, id, reason.as_bytes());
     }
 
+    /// The next bytes the phone sent on stream `id`.
+    pub(crate) async fn next_data(&mut self, id: u32) -> Vec<u8> {
+        loop {
+            let Some(WsMessage::Binary(data)) = self.out_rx.recv().await else {
+                panic!("the relay closed before DATA");
+            };
+            if let Some((FRAME_DATA, stream, payload)) = decode(&data) {
+                if stream == id {
+                    return payload.to_vec();
+                }
+            }
+        }
+    }
+
+    /// Bytes from the tunnel's far end to the phone; empty says the far end sends no more.
+    pub(crate) fn send(&self, id: u32, bytes: &[u8]) {
+        self.relay.on_frame(FRAME_DATA, id, bytes);
+    }
+
+    /// The tunnel's channel went: every stream ends and every later OPEN is refused.
+    pub(crate) fn close(&self) {
+        self.relay.shut();
+    }
+
     /// Whether the Node has sent nothing (no OPEN) since the last read.
     pub(crate) fn saw_nothing(&mut self) -> bool {
         self.out_rx.try_recv().is_err()
