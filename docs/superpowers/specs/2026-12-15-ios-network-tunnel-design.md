@@ -104,8 +104,10 @@ session (idle pass-through, or a session's capture). A tunnel is a third mode of
   as ADR-0025 decides (its other traffic is refused).
 - **Attach and detach.** Starting a tunnel session attaches the tunnel to the phone's route and
   ends the phone's idle connections, as capture's attach does, so apps already running reconnect
-  through the tunnel. Detaching (session end, lease end, cleanup, a fencing token that moved on, or
-  the relay closing) closes every connection the tunnel serves and returns the port to idle.
+  through the tunnel. Detaching (session end, lease end, cleanup or a fencing token that moved on)
+  closes every connection the tunnel serves and returns the port to idle. The relay closing does
+  not detach: the phone stays held for that session and allowed hosts answer 502 until it ends,
+  because returning to idle would dial them direct.
 - **What the Node offers.** An iPhone lists `network.tunnel` as a **device** capability exactly
   when it lists `network.capture` (set up, PAC fetched under the current CA, port up) **and**
   `XENON_IOS_CAPTURE_PRIVATE` is on. With it off the PAC sends private address literals, plain
