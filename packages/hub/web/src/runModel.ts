@@ -23,6 +23,8 @@ export interface RawRunSession {
   mine?: boolean;
   /** `manual` for the dashboard's take control; absent from an older Hub (a test run). */
   origin?: 'test' | 'manual';
+  /** How a capturing session's device trusted the capture CA; absent from an older Hub. */
+  captureCa?: string | null;
 }
 
 export interface RunCounts {
@@ -133,6 +135,7 @@ export const runSessionOf = (raw: RawRunSession): RunSession => ({
   performance: raw.performance ?? null,
   mine: raw.mine === true,
   origin: raw.origin === 'manual' ? 'manual' : 'test',
+  captureCa: raw.captureCa ?? null,
 });
 
 export function sessionOfRun(raw: RawRunSession, now = Date.now()): Session {

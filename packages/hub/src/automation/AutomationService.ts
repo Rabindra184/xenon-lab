@@ -102,6 +102,7 @@ import {
 } from '../healing/SelfHealing';
 import { platformOf } from '../healing/locatorMatch';
 import { ActionEffectChecker } from './ActionEffectChecker';
+import { captureCaOf } from './captureCa';
 import {
   checkedAction,
   parseActionEffect,
@@ -279,15 +280,6 @@ const NETWORK_TIMEOUT_MS = 60_000;
 /** Why a capture on an iPhone is refused before any device is leased. */
 const NO_IPHONE_CAPTURES =
   'No iPhone here is set up for network capture: run xenon-node ios-capture-setup --udid <udid> on its Node and follow the steps it prints (docs/adr/0034)';
-/** Why a Node did not put its capture CA in a device's trust store (XEN-136). */
-const CA_REASONS: ReadonlySet<string> = new Set([
-  'real_device',
-  'android_14_or_later',
-  'no_root',
-  'install_failed',
-  'user_ca',
-]);
-
 /**
  * The Node holds a simulator's `automation.start` until its grant has recorded the simulator's
  * baseline and settings, up to `SETTLE_WAIT` (160 s, `crates/xenon-node/src/hub.rs`), and only
@@ -364,7 +356,7 @@ export interface AutomationOptions {
     settings?: HealingDefaults;
   };
   /** The sessions' records; without it a test cannot name or tag its session. */
-  history?: Pick<SessionHistory, 'rename' | 'addTag'>;
+  history?: Pick<SessionHistory, 'rename' | 'addTag' | 'captureStarted'>;
   /** Lease length for an automation session; renewed by every command. */
   leaseTtlMs?: number;
   /** Keeps `xenon: bookmark` (docs/adr/0037). */
@@ -3457,12 +3449,10 @@ export class AutomationService {
   ): void {
     const caInstalled = answer?.ca === 'installed';
     // The schema already limits the reason; the audit trail takes nothing else either way.
-    const caReason =
-      (platform ?? '').toLowerCase() === 'ios'
-        ? 'ios_profile'
-        : !caInstalled && answer?.reason && CA_REASONS.has(answer.reason)
-          ? answer.reason
-          : undefined;
+    const ca = captureCaOf(answer, platform);
+    const caReason = ca === 'installed' || ca === 'unknown' ? undefined : ca;
+    // Kept with the session too, for its Network panel; best effort, like all of its history.
+    void this.history?.captureStarted(principal.orgId, sessionId, ca);
     void this.audit
       ?.record({
         orgId: principal.orgId,

@@ -69,6 +69,11 @@ export interface SessionSummary {
   performance?: string | null;
   /** `manual` for the dashboard's take control (only ever listed once kept), else `test`. */
   origin: 'test' | 'manual';
+  /**
+   * How a capturing session's device trusted the capture CA (docs/adr/0034, `captureCaOf`);
+   * null when it did not capture.
+   */
+  captureCa: string | null;
 }
 
 export class SessionHistory {
@@ -453,6 +458,19 @@ export class SessionHistory {
   }
 
   /**
+   * How a capturing session's device trusts the capture CA, from its start's answer
+   * (`captureCaOf`). Best effort, like the rest of a session's history.
+   */
+  async captureStarted(organizationId: string, sessionId: string, ca: string): Promise<void> {
+    await this.record(sessionId, 'capture', async () => {
+      await this.db.session.updateMany({
+        where: { id: sessionId, organizationId },
+        data: { captureCa: ca },
+      });
+    });
+  }
+
+  /**
    * Name a session from its own test. True when saved, otherwise why not. Scoped to the
    * organisation: another organisation's session is not found.
    */
@@ -536,6 +554,7 @@ export class SessionHistory {
         recording: row.videoRecordingEnabled,
         tags: parseTags(row.tags),
         origin: 'test' as const,
+        captureCa: row.captureCa ?? null,
       })),
       nextBefore: rows.length > limit ? page[page.length - 1].startTime.toISOString() : null,
     };

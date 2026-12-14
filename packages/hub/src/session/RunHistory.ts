@@ -382,7 +382,7 @@ const counts = (row: any): RunCounts => ({
 const SELECT_SESSION = `
   SELECT s.id, s.name, s.status, b.name AS build, s."startTime", s."endTime", s.failure_reason,
          s.failure_category, s.device_udid, s.device_name, s.device_platform, s.device_version,
-         s.video_recording_enabled, s.tags, sp.verdict AS performance, s.origin
+         s.video_recording_enabled, s.tags, sp.verdict AS performance, s.origin, s.capture_ca
     FROM "Session" s
     LEFT JOIN "Build" b ON b.id = s.build_id AND b.organization_id = s.organization_id
     LEFT JOIN session_performance sp
@@ -409,6 +409,7 @@ function summaryOf(row: any): SessionSummary {
     tags: parseTags(row.tags),
     performance: row.performance ?? null,
     origin: row.origin === 'manual' ? 'manual' : 'test',
+    captureCa: row.capture_ca ?? null,
   };
 }
 

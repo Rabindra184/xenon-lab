@@ -19,6 +19,7 @@ import { ArtifactService } from '../../src/artifacts/ArtifactService';
 import { PrincipalResolver } from '../../src/auth/PrincipalResolver';
 import { BOOTSTRAP_PRINCIPAL, type Principal } from '../../src/auth/principal';
 import { LeasedSessionService } from '../../src/session/LeasedSessionService';
+import { RunHistory } from '../../src/session/RunHistory';
 import { SessionHistory } from '../../src/session/SessionHistory';
 import { SessionQueue } from '../../src/session/SessionQueue';
 import { CommandTimeline } from '../../src/automation/CommandTimeline';
@@ -179,6 +180,25 @@ const PEM =
       [false, 'user_ca'],
       [false, undefined],
     ]);
+    // Kept with each session, so its Network panel says what to do about unread HTTPS.
+    // The history row is the Hub's session (the audit's target), not Appium's session id.
+    const ids = audited
+      .filter((e) => e.action === 'session.network_capture')
+      .map((e) => e.target.id as string);
+    const rows = await db.session.findMany({ where: { id: { in: ids } } });
+    expect(ids.map((id) => rows.find((r: any) => r.id === id)?.captureCa)).to.deep.equal([
+      'installed',
+      'no_root',
+      'user_ca',
+      'unknown',
+    ]);
+    const listed = await new RunHistory(db).list(BOOTSTRAP_PRINCIPAL.orgId, { limit: 10 });
+    expect(listed.sessions.find((s) => s.id === ids[2])?.captureCa).to.equal('user_ca');
+    // A session that does not capture has none.
+    const plain = await open({}).expect(200);
+    await quit(plain.body.value.sessionId).expect(200);
+    const others = await db.session.findMany({ where: { id: { notIn: ids } } });
+    expect(others.map((r: any) => r.captureCa)).to.deep.equal([null]);
   });
 
   it("starts a capture from the plugin's xe:interceptor, audited, and answers its scripts", async () => {
@@ -307,6 +327,8 @@ const PEM =
     ).body.value.sessionId;
     const entry = audited.find((e) => e.action === 'session.network_capture');
     expect(entry?.detail).to.include({ caInstalled: false, caReason: 'ios_profile' });
+    const row = await db.session.findUnique({ where: { id: entry!.target.id } });
+    expect(row.captureCa).to.equal('ios_profile');
     await quit(id).expect(200);
   });
 

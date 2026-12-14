@@ -242,6 +242,11 @@ export interface V1Session {
   origin?: 'test' | 'manual';
   /** Why it ended, when it says (history rows carry it). */
   failureReason?: string | null;
+  /**
+   * How a capturing session's device trusted the Node's capture CA (`Session.capture_ca`, docs/adr/0034);
+   * null when it did not capture or the Hub is older. Words the Network panel's advice.
+   */
+  captureCa?: string | null;
 }
 
 /** One stored recording file of a session (a `video` artifact). */
