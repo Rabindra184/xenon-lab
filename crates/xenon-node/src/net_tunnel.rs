@@ -824,10 +824,76 @@ pub struct Network {
     user_ca_path: Option<PathBuf>,
 }
 
+/// A session's relay over its network channel to the Hub, with nothing on a phone: an Android
+/// session's [`Network`] points the phone at it over adb, an iPhone's own proxy port dials
+/// through it ([`TunnelRelay::dialer`]). Dropped, it ends the channel and every stream.
+pub struct TunnelRelay {
+    relay: Arc<Relay>,
+    /// Relays frames until the channel ends; None for a capture with no tunnel.
+    channel: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl TunnelRelay {
+    /// Relay the tunnel to `hosts` over `socket`.
+    pub fn start(hosts: Vec<HostRule>, socket: HubSocket) -> TunnelRelay {
+        let (out, out_rx) = mpsc::unbounded_channel();
+        let relay = Arc::new(Relay {
+            out,
+            slots: Mutex::new(HashMap::new()),
+            next: AtomicU32::new(1),
+            alive: AtomicBool::new(true),
+            hosts,
+        });
+        let channel = tokio::spawn(run_channel(relay.clone(), socket, out_rx));
+        TunnelRelay {
+            relay,
+            channel: Some(channel),
+        }
+    }
+
+    /// A relay that refuses every stream: a capture with no tunnel.
+    fn closed() -> TunnelRelay {
+        let (out, _unused) = mpsc::unbounded_channel();
+        TunnelRelay {
+            relay: Arc::new(Relay {
+                out,
+                slots: Mutex::new(HashMap::new()),
+                next: AtomicU32::new(1),
+                alive: AtomicBool::new(false),
+                hosts: Vec::new(),
+            }),
+            channel: None,
+        }
+    }
+
+    /// Opens streams to the tunnel's hosts on this relay.
+    pub fn dialer(&self) -> TunnelDialer {
+        TunnelDialer(self.relay.clone())
+    }
+
+    /// End the channel and every stream on it, and wait for the channel to close.
+    pub async fn stop(mut self) {
+        if let Some(channel) = self.channel.take() {
+            channel.abort();
+            let _ = channel.await;
+        }
+        self.relay.shut();
+    }
+}
+
+impl Drop for TunnelRelay {
+    fn drop(&mut self) {
+        if let Some(channel) = self.channel.take() {
+            channel.abort();
+        }
+        self.relay.shut();
+    }
+}
+
 /// One session's tunnel: its listeners and relay, ended by [`NetSession::stop`].
 pub struct NetSession {
     tasks: JoinSet<()>,
-    relay: Arc<Relay>,
+    relay: Option<TunnelRelay>,
     network: Arc<Network>,
     serial: String,
 }
@@ -837,7 +903,9 @@ impl NetSession {
     pub async fn stop(mut self) {
         self.tasks.abort_all();
         while self.tasks.join_next().await.is_some() {}
-        self.relay.shut();
+        if let Some(relay) = self.relay.take() {
+            relay.stop().await;
+        }
         if let Err(e) = self.network.restore_device(&self.serial).await {
             warn!(device = self.serial, error = %e, "could not put the phone's network back; will retry");
         }
@@ -1155,23 +1223,14 @@ impl Network {
         socket: HubSocket,
         capture: Option<ProxyServer>,
     ) -> Result<NetSession> {
-        let (out, out_rx) = mpsc::unbounded_channel();
-        let relay = Arc::new(Relay {
-            out,
-            slots: Mutex::new(HashMap::new()),
-            next: AtomicU32::new(1),
-            alive: AtomicBool::new(true),
-            hosts: request.hosts.clone(),
-        });
+        let tunnel = TunnelRelay::start(request.hosts.clone(), socket);
+        let relay = tunnel.relay.clone();
         let mut session = NetSession {
             tasks: JoinSet::new(),
-            relay: relay.clone(),
+            relay: Some(tunnel),
             network: self.clone(),
             serial: serial.to_string(),
         };
-        session
-            .tasks
-            .spawn(run_channel(relay.clone(), socket, out_rx));
         match self
             .point_phone(serial, &request, &relay, &mut session.tasks, capture)
             .await
@@ -1199,17 +1258,9 @@ impl Network {
         serial: &str,
         capture: ProxyServer,
     ) -> Result<NetSession> {
-        let (out, _unused) = mpsc::unbounded_channel();
-        let relay = Arc::new(Relay {
-            out,
-            slots: Mutex::new(HashMap::new()),
-            next: AtomicU32::new(1),
-            alive: AtomicBool::new(false),
-            hosts: Vec::new(),
-        });
         let mut session = NetSession {
             tasks: JoinSet::new(),
-            relay,
+            relay: Some(TunnelRelay::closed()),
             network: self.clone(),
             serial: serial.to_string(),
         };

@@ -69,8 +69,9 @@ struct Phone {
 
 struct PhoneState {
     udid: String,
-    /// Read and changed under one lock, so a connection is either idle under the token that
-    /// `attach` cancels, or the capture's.
+    /// Read and changed under one lock, so a connection is either idle under the token that a
+    /// hold cancels, the capture's, or (a tunnel without a capture) the tunnel's or served as
+    /// idle under `held`, which the hold's end cancels.
     route: Mutex<Route>,
     seen: AtomicU64,
     /// Idle connections open now, against `IdleLimits::max_connections`.
@@ -213,7 +214,9 @@ impl PhoneProxies {
     }
 
     /// Hand the phone's connections to `capture` until the guard drops. The phone's idle
-    /// connections are ended, so what it opens next goes through the capture.
+    /// connections are ended, so what it opens next goes through the capture. Sessions go
+    /// through `hold`.
+    #[cfg(test)]
     pub fn attach(&self, udid: &str, capture: Arc<Capture>) -> Result<AttachGuard> {
         self.attach_route(udid, Some(capture), None)
     }
@@ -254,6 +257,12 @@ impl PhoneProxies {
         })
     }
 
+    /// Whether the phones' PAC files send private names and addresses through their ports
+    /// (`XENON_IOS_CAPTURE_PRIVATE`): a tunnel's staging hosts reach the Node only then.
+    pub fn routes_private(&self) -> bool {
+        self.config.allow_private
+    }
+
     /// Connections admitted on the phone's port (from its PAC fetcher, inside `allow`).
     pub fn connections_seen(&self, udid: &str) -> u64 {
         self.phones
@@ -287,6 +296,7 @@ pub fn serve(
         );
     }
     let registry = Arc::new(Mutex::new(registry));
+    let allow_private = config.allow_private;
     let config = Arc::new(config);
     let proxies = PhoneProxies::start(config.clone(), registry.clone());
     let offer = Arc::new(Offer {
@@ -301,6 +311,8 @@ pub fn serve(
         Arc::new(move || offer.refresh())
     };
     let pac = crate::ios_proxy::serve_pac(config, registry.clone(), proxy_host, refresh)?;
+    // Before any phone is offered, so a phone is never offered a tunnel its PAC cannot carry.
+    crate::ios_proxy::note_private(allow_private);
     offer.refresh();
     Ok(Served {
         proxies,
@@ -1801,6 +1813,35 @@ mod tests {
         assert!(timings(&direct)["dns"].as_f64().unwrap() >= 0.0);
     }
 
+    /// A session with both a capture and a tunnel: a connection the capture passes through to
+    /// the tunnel (a host it does not record) is the session's, and ends with it.
+    #[tokio::test]
+    async fn finish_closes_a_tunnelled_connect_of_a_capture_and_tunnel_session() {
+        let (registry, port, _dir) = registry(Some(LOOPBACK));
+        let proxies = unguarded(config("127.0.0.0/8"), registry);
+        let (dialer, mut relay) = TunnelDialer::fake(&["staging.internal:443"]);
+        let dir = tempfile::tempdir().unwrap();
+        let ca = CaptureCa::load_or_create(&dir.path().join("node.json")).unwrap();
+        let config = CaptureConfig {
+            capture_bodies: false,
+            body_limit: 4096,
+            buffer: 100,
+            include: vec![],
+            exclude: vec!["staging.internal".into()],
+            mocks: vec![],
+            allow_private: true,
+            user_ca: false,
+        };
+        let capture = Capture::new("s1", config, ca, client_config(&[]).unwrap()).unwrap();
+        let held = proxies.hold(UDID, Some(capture), Some(dialer)).unwrap();
+        let ((head, mut tunnelled), target) =
+            ask_through(port, &connect_head("staging.internal:443"), &mut relay).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        assert_eq!(target, "staging.internal:443");
+        held.finish().await;
+        assert_closed(&mut tunnelled, "the tunnelled CONNECT").await;
+    }
+
     #[tokio::test]
     async fn a_second_hold_is_refused() {
         let (registry, _port, _dir) = registry(Some(LOOPBACK));
@@ -1830,6 +1871,7 @@ mod tests {
 
     #[tokio::test]
     async fn serving_forgets_phones_gone_a_month_and_binds_the_rest() {
+        let _flag = crate::ios_proxy::PRIVATE_FLAG_TEST.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let state = dir.path().join("node.json");
         let first = two_free_ports();
@@ -1905,6 +1947,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_pac_port_taken_turns_ios_capture_off() {
+        let _flag = crate::ios_proxy::PRIVATE_FLAG_TEST.lock().await;
         let (config, pac_port) = serving(1);
         let _taken = std::net::TcpListener::bind((LOOPBACK, pac_port)).unwrap();
         let dir = tempfile::tempdir().unwrap();
@@ -1921,6 +1964,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_phone_whose_port_cannot_be_bound_is_not_offered() {
+        let _flag = crate::ios_proxy::PRIVATE_FLAG_TEST.lock().await;
         let (config, _) = serving(1);
         let phone_port = *config.ports.start();
         let dir = tempfile::tempdir().unwrap();
@@ -1945,6 +1989,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_phone_set_up_while_the_node_runs_is_served_and_offered() {
+        let _flag = crate::ios_proxy::PRIVATE_FLAG_TEST.lock().await;
         let (config, pac_port) = serving(2);
         let dir = tempfile::tempdir().unwrap();
         let state = dir.path().join("node.json");

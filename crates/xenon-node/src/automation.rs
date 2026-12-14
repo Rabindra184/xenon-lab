@@ -62,6 +62,9 @@ struct Running {
     debug_log: Option<(AppiumLog, Arc<Uploads>)>,
     /// The session's private-network tunnel (ADR-0025), stopped last: it puts the phone back.
     net: Option<NetSession>,
+    /// An iPhone's proxy port held for the session's capture, tunnel or both, and the tunnel's
+    /// relay: let go after any Android tunnel, before the HAR is read.
+    ios_route: Option<IosRoute>,
     /// Its network capture (ADR-0034), and the session it belongs to: the HAR is uploaded at the
     /// end.
     capture: Option<CaptureRun>,
@@ -108,23 +111,41 @@ struct Started {
 /// Why an iPhone session asking for network capture is refused rather than started uncaptured.
 const IOS_NOT_SET_UP: &str = "this iPhone is not set up for network capture";
 
+/// Why an iPhone session asking for a private-network tunnel is refused: the phone's proxy must
+/// carry private names and addresses to the Node.
+pub const IOS_NOT_SET_UP_FOR_ROUTING: &str =
+    "the iPhone is not set up for network routing (xenon-node ios-capture-setup)";
+
 /// A session's capture, its session id, and where its HAR goes.
 struct CaptureRun {
     capture: Arc<crate::capture::Capture>,
     session_id: String,
     uploads: Option<Arc<Uploads>>,
-    /// An iPhone's: its proxy port handed to this capture until the session ends.
-    phone: Option<crate::ios_listener::PhoneHold>,
 }
 
 impl CaptureRun {
-    /// The session has ended: let an iPhone go, then keep the HAR.
+    /// The session has ended (an iPhone's route already let go): keep the HAR.
     async fn finish(self, udid: &str) {
-        if let Some(phone) = self.phone {
-            phone.finish().await;
-        }
         if let Some(uploads) = self.uploads {
             upload_har(&uploads, udid, &self.session_id, &self.capture).await;
+        }
+    }
+}
+
+/// An iPhone session's one hold on its proxy port (capture, tunnel or both) and its tunnel's
+/// relay. Dropped on a failed start, the hold goes first (fields drop in order), then the relay.
+struct IosRoute {
+    phone: crate::ios_listener::PhoneHold,
+    relay: Option<net_tunnel::TunnelRelay>,
+}
+
+impl IosRoute {
+    /// The phone back to idle first, so nothing it opens meanwhile meets a closed tunnel; then
+    /// the channel.
+    async fn finish(self) {
+        self.phone.finish().await;
+        if let Some(relay) = self.relay {
+            relay.stop().await;
         }
     }
 }
@@ -221,6 +242,7 @@ struct Unserved {
     logs: Option<(LogCapture, Arc<Uploads>)>,
     debug_log: Option<(AppiumLog, Arc<Uploads>)>,
     net: Option<NetSession>,
+    ios_route: Option<IosRoute>,
     app: Option<SessionApp>,
 }
 
@@ -365,6 +387,9 @@ impl Sessions {
                     }
                     if let Some(net) = running.net {
                         net.stop().await;
+                    }
+                    if let Some(route) = running.ios_route {
+                        route.finish().await;
                     }
                     if let Some(capture) = running.capture {
                         capture.finish(&device).await;
@@ -587,6 +612,14 @@ impl Automation {
         set_up.then(|| proxies.clone())
     }
 
+    /// The phone's proxies, when `udid` is set up for capture and its PAC sends private names
+    /// and addresses through them: a tunnel's staging hosts reach the Node only then.
+    fn ios_routing_for(&self, udid: &str) -> Option<Arc<crate::ios_listener::PhoneProxies>> {
+        let (ca, _) = self.capture.as_ref()?;
+        self.ios_proxies_for(udid, ca)
+            .filter(|proxies| proxies.routes_private())
+    }
+
     /// Capture the traffic of sessions that ask for it (ADR-0034).
     pub fn with_capture(
         mut self,
@@ -747,12 +780,16 @@ impl Automation {
             Ok(net) => net,
             Err(e) => return CommandResult::error(id, "invalid_params", format!("{e:#}")),
         };
-        if net.is_some() && ios {
-            return CommandResult::error(
-                id,
-                "unsupported",
-                "network tunnels are not available on iOS (ADR-0025)",
-            );
+        // An iPhone's tunnel is its own proxy port (the Hub refuses these first): the phone
+        // sends localhost straight to itself, and has no other way into the tunnel.
+        if let Some(request) = net.as_ref().filter(|_| ios) {
+            if !request.ports.is_empty() || !request.proxy {
+                return CommandResult::error(
+                    id,
+                    "invalid_params",
+                    "network ports are not available on iOS, only its proxy: the phone sends localhost directly (ADR-0025)",
+                );
+            }
         }
         let capture = match crate::capture::parse_config(&command.params) {
             Ok(c) => c,
@@ -1049,7 +1086,7 @@ impl Automation {
         udid: &str,
         ticket: &StartTicket,
         ios: bool,
-        net: Option<NetworkRequest>,
+        mut net: Option<NetworkRequest>,
         collect: Option<(EvidenceConfig, EvidenceRequest)>,
         logs: &mut Option<(LogCapture, Arc<Uploads>)>,
         capture: Option<(crate::capture::CaptureConfig, String)>,
@@ -1064,10 +1101,15 @@ impl Automation {
             .unwrap()
             .clone()
             .ok_or_else(|| anyhow!("not connected to the Hub"))?;
+        // An iPhone's tunnel goes through its own proxy port, never adb: from here on `net` is an
+        // Android phone's only.
+        let ios_net = if ios { net.take() } else { None };
         if net.is_some() && self.network.is_none() {
             bail!("this Node serves no network tunnels");
         }
         let hub_reads_user_ca = capture.as_ref().is_some_and(|(config, _)| config.user_ca);
+        // An iPhone's proxies, when its capture or tunnel holds its port.
+        let mut ios_proxies = None;
         // Made before Appium starts: a session that cannot be captured never starts uncaptured.
         let capture = match capture {
             None => None,
@@ -1078,30 +1120,56 @@ impl Automation {
                     .ok_or_else(|| anyhow!("this Node does not capture network traffic"))?;
                 // An iPhone's Wi-Fi proxy already points at its own port here; an Android phone
                 // is pointed at the session's listener through adb.
-                let proxies = if ios {
-                    Some(
+                if ios {
+                    ios_proxies = Some(
                         self.ios_proxies_for(udid, &ca)
                             .ok_or_else(|| anyhow!(IOS_NOT_SET_UP))?,
-                    )
+                    );
                 } else if self.network.is_none() {
                     bail!("this Node cannot point a phone at its capture proxy");
-                } else {
-                    None
-                };
+                }
                 let capture = crate::capture::Capture::new(&session_id, config, ca, client)?;
-                // Before WebDriverAgent and Appium, so the app's first requests are the session's.
-                // Every way out of this start drops it, which lets the phone go.
-                let phone = match proxies {
-                    Some(proxies) => Some(proxies.hold(udid, Some(capture.clone()), None)?),
-                    None => None,
-                };
                 let uploads = self.evidence.as_ref().map(|e| e.uploads.clone());
                 Some(CaptureRun {
                     capture,
                     session_id,
                     uploads,
-                    phone,
                 })
+            }
+        };
+        // Checked before the channel opens: nothing is started for a phone that cannot route.
+        let ios_net = match ios_net {
+            None => None,
+            Some(request) => {
+                ios_proxies = Some(
+                    self.ios_routing_for(udid)
+                        .ok_or_else(|| anyhow!(IOS_NOT_SET_UP_FOR_ROUTING))?,
+                );
+                Some(request)
+            }
+        };
+        let relay = match ios_net {
+            None => None,
+            Some(request) => {
+                let socket = self
+                    .open_net_channel(&node_id, &credential, &request.channel_id)
+                    .await?;
+                Some(net_tunnel::TunnelRelay::start(request.hosts, socket))
+            }
+        };
+        // One hold for the capture and the tunnel together, before WebDriverAgent and Appium, so
+        // the app's first requests are the session's. Every way out of this start drops it,
+        // which lets the phone go and then ends the relay.
+        let ios_route = match ios_proxies {
+            None => None,
+            Some(proxies) => {
+                let tunnel = relay.as_ref().map(net_tunnel::TunnelRelay::dialer);
+                let phone = proxies.hold(
+                    udid,
+                    capture.as_ref().map(|run| run.capture.clone()),
+                    tunnel,
+                )?;
+                Some(IosRoute { phone, relay })
             }
         };
         // Every Android session starts from a phone pointed at nothing the Node left behind, so a
@@ -1313,6 +1381,7 @@ impl Automation {
                     debug_log.take(),
                     shots,
                     net,
+                    ios_route,
                     capture,
                     (ios, metrics),
                     sim_ports,
@@ -1328,6 +1397,7 @@ impl Automation {
                             logs: kept,
                             debug_log,
                             net,
+                            ios_route,
                             app,
                         } = *unserved;
                         warn!(device = udid, error = %error, "stopping a start that may not go live");
@@ -1340,6 +1410,9 @@ impl Automation {
                         }
                         if let Some(net) = net {
                             net.stop().await;
+                        }
+                        if let Some(route) = ios_route {
+                            route.finish().await;
                         }
                         // Uploaded by `run` as a failed start's log.
                         *logs = kept;
@@ -1355,6 +1428,9 @@ impl Automation {
                 }
                 if let Some(net) = net {
                     net.stop().await;
+                }
+                if let Some(route) = ios_route {
+                    route.finish().await;
                 }
                 Err(e)
             }
@@ -1384,7 +1460,7 @@ impl Automation {
         })
     }
 
-    /// Open the session's network channel and point the phone at its listeners.
+    /// Open the session's network channel and point the Android phone at its listeners.
     async fn start_network(
         &self,
         node_id: &str,
@@ -1397,8 +1473,20 @@ impl Automation {
             .network
             .clone()
             .ok_or_else(|| anyhow!("this Node serves no network tunnels"))?;
-        let mut channel =
-            format!("{}{}", self.net_base, request.channel_id).into_client_request()?;
+        let socket = self
+            .open_net_channel(node_id, credential, &request.channel_id)
+            .await?;
+        network.start(udid, request, socket, capture).await
+    }
+
+    /// The session's network channel to the Hub (ADR-0025).
+    async fn open_net_channel(
+        &self,
+        node_id: &str,
+        credential: &str,
+        channel_id: &str,
+    ) -> Result<HubSocket> {
+        let mut channel = format!("{}{}", self.net_base, channel_id).into_client_request()?;
         channel
             .headers_mut()
             .insert("x-xenon-node-id", HeaderValue::from_str(node_id)?);
@@ -1411,7 +1499,7 @@ impl Automation {
             .connect(channel)
             .await
             .context("opening the network tunnel channel")?;
-        network.start(udid, request, socket, capture).await
+        Ok(socket)
     }
 
     /// Open the tunnel to the Hub for this session.
@@ -1451,6 +1539,7 @@ impl Automation {
         debug_log: Option<(AppiumLog, Arc<Uploads>)>,
         shots: Option<Arc<FailureShots>>,
         net: Option<NetSession>,
+        ios_route: Option<IosRoute>,
         capture: Option<CaptureRun>,
         (ios, metrics): (bool, Option<(crate::metrics::MetricsRequest, String)>),
         sim_ports: Option<(u16, u16)>,
@@ -1471,6 +1560,7 @@ impl Automation {
                 logs,
                 debug_log,
                 net,
+                ios_route,
                 app,
             }));
         }
@@ -1558,6 +1648,7 @@ impl Automation {
                 logs,
                 debug_log,
                 net,
+                ios_route,
                 capture,
                 metrics,
                 app,
@@ -1740,6 +1831,7 @@ mod tests {
                 logs: None,
                 debug_log: None,
                 net: None,
+                ios_route: None,
                 capture: None,
                 metrics: None,
                 app: None,
@@ -1785,6 +1877,7 @@ mod tests {
             logs: None,
             debug_log: None,
             net: None,
+            ios_route: None,
             capture: None,
             metrics: None,
             app: None,
@@ -1883,6 +1976,7 @@ mod tests {
                 logs: None,
                 debug_log: None,
                 net: None,
+                ios_route: None,
                 capture: None,
                 metrics: None,
                 app: None,
@@ -1936,6 +2030,21 @@ mod tests {
         Arc<crate::ios_listener::PhoneProxies>,
         tempfile::TempDir,
     ) {
+        ios_node(udid, set_up, false, "ws://hub/ws/nodes")
+    }
+
+    /// `ios_capturing` with private routing through the phones' proxies (`allow_private`) and
+    /// the Hub at `hub_url`.
+    fn ios_node(
+        udid: &str,
+        set_up: bool,
+        allow_private: bool,
+        hub_url: &str,
+    ) -> (
+        Arc<Automation>,
+        Arc<crate::ios_listener::PhoneProxies>,
+        tempfile::TempDir,
+    ) {
         let dir = tempfile::tempdir().unwrap();
         let ca = crate::capture::CaptureCa::load_or_create(&dir.path().join("node.json")).unwrap();
         let port = crate::ios_listener::test_ports(1);
@@ -1955,14 +2064,14 @@ mod tests {
             allow: vec!["127.0.0.0/8".parse().unwrap()],
             ports: port..=port,
             pac_port: 0,
-            allow_private: false,
+            allow_private,
         });
         let proxies = crate::ios_listener::PhoneProxies::start(config, registry.clone());
         let automation = Automation::new(
             "/nonexistent/appium".into(),
             Vec::new(),
             None,
-            "ws://hub/ws/nodes",
+            hub_url,
             crate::tls::HubTls::plain(),
         )
         .with_capture(ca, crate::capture::client_config(&[]).unwrap())
@@ -2083,6 +2192,225 @@ mod tests {
         );
     }
 
+    /// A fake Hub for network channels: says when a channel opens and when it closes.
+    async fn net_hub() -> (String, mpsc::UnboundedReceiver<&'static str>) {
+        let hub = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/ws/nodes", hub.local_addr().unwrap());
+        let (events, seen) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = hub.accept().await {
+                let events = events.clone();
+                tokio::spawn(async move {
+                    let Ok(mut ws) = tokio_tungstenite::accept_async(tcp).await else {
+                        return;
+                    };
+                    let _ = events.send("opened");
+                    while let Some(Ok(message)) = ws.next().await {
+                        if message.is_close() {
+                            break;
+                        }
+                    }
+                    let _ = events.send("closed");
+                });
+            }
+        });
+        (url, seen)
+    }
+
+    async fn next_event(seen: &mut mpsc::UnboundedReceiver<&'static str>) -> &'static str {
+        tokio::time::timeout(Duration::from_secs(10), seen.recv())
+            .await
+            .expect("the fake Hub saw nothing")
+            .expect("the fake Hub stopped")
+    }
+
+    fn ios_tunnel_start(udid: &str, network: Value, capture: bool) -> Command {
+        let mut params = json!({
+            "tunnel_id": "t1",
+            "platform": "ios",
+            "session_id": "s-1",
+            "network": network,
+        });
+        if capture {
+            params["capture"] = json!({});
+        }
+        Command {
+            command_id: "c1".into(),
+            command_type: xenon_proto::CommandType::AutomationStart,
+            device_udid: udid.into(),
+            fencing_token: "0".into(),
+            deadline: "2099-01-01T00:00:00Z".into(),
+            params: object(params),
+        }
+    }
+
+    fn tunnel_request() -> Value {
+        json!({ "channel_id": "n-1", "hosts": ["staging.corp:443"] })
+    }
+
+    /// A Mac Node with no adb serves an iPhone's tunnel: the channel opens and the phone is held
+    /// before WebDriverAgent, and a start that fails after it closes the channel and lets the
+    /// phone go.
+    #[tokio::test]
+    async fn an_iphone_tunnel_starts_without_adb() {
+        let udid = "00008150-TUNNEL";
+        let (hub_url, mut seen) = net_hub().await;
+        let (automation, proxies, _dir) = ios_node(udid, true, true, &hub_url);
+        assert!(automation.network.is_none());
+        // Held by another session: the hold is refused, and the channel opened for it closed.
+        let (other, _far) = net_tunnel::TunnelDialer::fake(&["other.corp:443"]);
+        let held = proxies.hold(udid, None, Some(other)).unwrap();
+        let error = automation
+            .clone()
+            .start(&ios_tunnel_start(udid, tunnel_request(), false))
+            .await
+            .error
+            .expect("refused");
+        assert!(error.message.contains("already held"), "{}", error.message);
+        assert_eq!(next_event(&mut seen).await, "opened");
+        assert_eq!(next_event(&mut seen).await, "closed");
+        drop(held);
+
+        let error = automation
+            .clone()
+            .start(&ios_tunnel_start(udid, tunnel_request(), false))
+            .await
+            .error
+            .expect("no WebDriverAgent here");
+        // Past the tunnel: it failed for want of WebDriverAgent.
+        assert!(
+            error.message.contains("XENON_IOS_WDA_XCTESTRUN"),
+            "{}",
+            error.message
+        );
+        assert_eq!(next_event(&mut seen).await, "opened");
+        assert_eq!(next_event(&mut seen).await, "closed");
+        let (next, _far) = net_tunnel::TunnelDialer::fake(&["next.corp:443"]);
+        drop(
+            proxies
+                .hold(udid, None, Some(next))
+                .expect("the failed start let the phone go"),
+        );
+    }
+
+    /// The phone sends localhost straight to itself and has no switch for the proxy: an iPhone
+    /// tunnel is its proxy only.
+    #[tokio::test]
+    async fn an_iphone_tunnel_with_ports_is_refused() {
+        let udid = "00008150-PORTS";
+        let (hub_url, mut seen) = net_hub().await;
+        let (automation, _proxies, _dir) = ios_node(udid, true, true, &hub_url);
+        for network in [
+            json!({ "channel_id": "n-1", "hosts": ["staging.corp:443"], "ports": [3000] }),
+            json!({ "channel_id": "n-1", "hosts": ["staging.corp:443"], "ports": [3000], "proxy": false }),
+        ] {
+            let error = automation
+                .clone()
+                .start(&ios_tunnel_start(udid, network, false))
+                .await
+                .error
+                .expect("refused");
+            assert_eq!(error.code, "invalid_params", "{}", error.message);
+            assert!(
+                error.message.contains("not available on iOS"),
+                "{}",
+                error.message
+            );
+        }
+        assert!(seen.try_recv().is_err(), "a channel was opened");
+    }
+
+    /// Not set up, set up with private routing off, or a Node with no per-phone proxies: refused
+    /// before the channel opens.
+    #[tokio::test]
+    async fn an_iphone_tunnel_on_a_phone_not_set_up_is_refused() {
+        assert_eq!(
+            IOS_NOT_SET_UP_FOR_ROUTING,
+            "the iPhone is not set up for network routing (xenon-node ios-capture-setup)"
+        );
+        let udid = "00008150-NOROUTE";
+        let (hub_url, mut seen) = net_hub().await;
+        for (set_up, private) in [(false, true), (true, false)] {
+            let (automation, _proxies, _dir) = ios_node(udid, set_up, private, &hub_url);
+            for capture in [false, true] {
+                let error = automation
+                    .clone()
+                    .start(&ios_tunnel_start(udid, tunnel_request(), capture))
+                    .await
+                    .error
+                    .expect("refused");
+                assert!(
+                    error.message.contains(IOS_NOT_SET_UP_FOR_ROUTING)
+                        || (capture && !set_up && error.message.contains(IOS_NOT_SET_UP)),
+                    "{}",
+                    error.message
+                );
+                assert_eq!(error.code, "automation_failed");
+            }
+        }
+        let simulator = "SIM-TUNNEL-REFUSED";
+        crate::simulator::mark_for_test(simulator);
+        let (automation, _proxies, _dir) = ios_node(simulator, true, true, &hub_url);
+        let error = automation
+            .clone()
+            .start(&ios_tunnel_start(simulator, tunnel_request(), false))
+            .await
+            .error
+            .expect("refused");
+        assert!(
+            error.message.contains(IOS_NOT_SET_UP_FOR_ROUTING),
+            "{}",
+            error.message
+        );
+        let automation = Automation::new(
+            "/nonexistent/appium".into(),
+            Vec::new(),
+            None,
+            &hub_url,
+            crate::tls::HubTls::plain(),
+        );
+        automation.set_identity("node", "secret");
+        let error = Arc::new(automation)
+            .start(&ios_tunnel_start(udid, tunnel_request(), false))
+            .await
+            .error
+            .expect("refused");
+        assert!(
+            error.message.contains(IOS_NOT_SET_UP_FOR_ROUTING),
+            "{}",
+            error.message
+        );
+        assert!(seen.try_recv().is_err(), "a channel was opened");
+    }
+
+    /// Capture and tunnel on one iPhone take one hold with both: a second would find the phone
+    /// held by the first.
+    #[tokio::test]
+    async fn an_iphone_tunnel_and_capture_hold_the_phone_together() {
+        let udid = "00008150-BOTH";
+        let (hub_url, mut seen) = net_hub().await;
+        let (automation, proxies, _dir) = ios_node(udid, true, true, &hub_url);
+        let error = automation
+            .clone()
+            .start(&ios_tunnel_start(udid, tunnel_request(), true))
+            .await
+            .error
+            .expect("no WebDriverAgent here");
+        assert!(
+            error.message.contains("XENON_IOS_WDA_XCTESTRUN"),
+            "{}",
+            error.message
+        );
+        assert_eq!(next_event(&mut seen).await, "opened");
+        assert_eq!(next_event(&mut seen).await, "closed");
+        let (next, _far) = net_tunnel::TunnelDialer::fake(&["next.corp:443"]);
+        drop(
+            proxies
+                .hold(udid, None, Some(next))
+                .expect("the failed start let the phone go"),
+        );
+    }
+
     /// The session's end lets the iPhone go before the stop is done (a cleanup waits on it),
     /// whether or not its HAR has anywhere to go.
     #[cfg(unix)]
@@ -2123,11 +2451,11 @@ mod tests {
                 logs: None,
                 debug_log: None,
                 net: None,
+                ios_route: Some(IosRoute { phone, relay: None }),
                 capture: Some(CaptureRun {
                     capture: capture.clone(),
                     session_id: "s-1".into(),
                     uploads: None,
-                    phone: Some(phone),
                 }),
                 metrics: None,
                 app: None,
@@ -2150,6 +2478,63 @@ mod tests {
         drop(
             proxies
                 .attach(udid, new_capture("next"))
+                .expect("the phone is free once the stop is done"),
+        );
+    }
+
+    /// A tunnel-only iPhone session's end lets the phone go and closes its channel before the
+    /// stop is done.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_session_end_lets_the_iphone_go_and_closes_its_tunnel() {
+        use crate::process_tree::test_support;
+        let udid = "00008150-TUNNEL-ENDS";
+        let (hub_url, mut seen) = net_hub().await;
+        let (_automation, proxies, _dir) = ios_node(udid, true, true, &hub_url);
+        let (socket, _) = crate::tls::HubTls::plain()
+            .connect(format!("{hub_url}/net/n-1"))
+            .await
+            .unwrap();
+        assert_eq!(next_event(&mut seen).await, "opened");
+        let relay = net_tunnel::TunnelRelay::start(
+            vec![net_tunnel::HostRule::parse("staging.corp:443").unwrap()],
+            socket,
+        );
+        let phone = proxies.hold(udid, None, Some(relay.dialer())).unwrap();
+        let appium_dir = tempfile::tempdir().unwrap();
+        let mut sessions = Sessions::default();
+        sessions.live.insert(
+            "t1".into(),
+            Running {
+                device: udid.into(),
+                task: tokio::spawn(std::future::pending::<()>()).abort_handle(),
+                trace: None,
+                appium: ProcessTree::spawn(
+                    test_support::fake_appium(appium_dir.path(), "plain"),
+                    Duration::from_millis(800),
+                )
+                .unwrap(),
+                wda: None,
+                logs: None,
+                debug_log: None,
+                net: None,
+                ios_route: Some(IosRoute {
+                    phone,
+                    relay: Some(relay),
+                }),
+                capture: None,
+                metrics: None,
+                app: None,
+            },
+        );
+        let (count, gone) = sessions.stop_where(|_, device| device == udid);
+        assert_eq!(count, 1);
+        gone.await;
+        assert_eq!(next_event(&mut seen).await, "closed");
+        let (next, _far) = net_tunnel::TunnelDialer::fake(&["next.corp:443"]);
+        drop(
+            proxies
+                .hold(udid, None, Some(next))
                 .expect("the phone is free once the stop is done"),
         );
     }
