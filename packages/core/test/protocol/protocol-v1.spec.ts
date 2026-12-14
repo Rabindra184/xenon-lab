@@ -100,6 +100,11 @@ describe('Node protocol v1', () => {
       ca: 'not_installed',
       reason: 'no_root',
     });
+    const userCa = valid.find((m) => m.payload?.command_id === 'cmd-automation-capture-user-ca');
+    expect(parseAutomationStartResult(userCa.payload.result)?.capture).to.deep.equal({
+      ca: 'not_installed',
+      reason: 'user_ca',
+    });
     // An older Node answers without capture.
     expect(parseAutomationStartResult({ tunnel_id: 't', appium_port: 4799 })?.capture).to.equal(
       undefined,
@@ -107,7 +112,7 @@ describe('Node protocol v1', () => {
     expect(
       parseAutomationStartResult({ tunnel_id: 't', appium_port: 4799, capture: { ca: 'yes' } }),
     ).to.equal(null);
-    // Only the four known reasons.
+    // Only the known reasons.
     expect(
       parseAutomationStartResult({
         tunnel_id: 't',

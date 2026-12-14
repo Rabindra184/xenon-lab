@@ -744,6 +744,8 @@ pub struct Network {
     records: tokio::sync::Mutex<Records>,
     /// [`CA_INSTALL_BUDGET`] and [`CA_TAKE_DOWN_BUDGET`]; shorter in tests.
     ca_budgets: (Duration, Duration),
+    /// `<state>.android-capture.json`: the real phones set up for the capture CA.
+    user_ca_path: Option<PathBuf>,
 }
 
 /// One session's tunnel: its listeners and relay, ended by [`NetSession::stop`].
@@ -778,6 +780,44 @@ impl Network {
             device_port,
             records: tokio::sync::Mutex::new(records),
             ca_budgets: (CA_INSTALL_BUDGET, CA_TAKE_DOWN_BUDGET),
+            user_ca_path: None,
+        }
+    }
+
+    /// Read the real phones set up for the capture CA from `path` (`crate::android_capture`), so
+    /// a capture on one says so instead of `real_device`.
+    pub fn with_user_ca_records(mut self, path: PathBuf) -> Self {
+        self.user_ca_path = Some(path);
+        self
+    }
+
+    /// Why the CA is not in a real phone's system store: set up for this CA's user store, or not.
+    fn real_device_reason(
+        &self,
+        serial: &str,
+        ca: &crate::capture::CaptureCa,
+    ) -> crate::emulator_ca::NotInstalled {
+        use crate::emulator_ca::NotInstalled;
+        let Some(path) = &self.user_ca_path else {
+            return NotInstalled::RealDevice;
+        };
+        use crate::android_capture::SetUp;
+        let sha = crate::android_capture::ca_sha256(ca.cert_der());
+        match crate::android_capture::is_set_up(path, serial, &sha) {
+            Ok(SetUp::Yes) => NotInstalled::UserCa,
+            Ok(SetUp::No) => NotInstalled::RealDevice,
+            Ok(SetUp::OtherCa) => {
+                warn!(
+                    device = serial,
+                    "the phone was set up for another capture CA; run `xenon-node android-capture-setup --serial {serial}` again"
+                );
+                NotInstalled::RealDevice
+            }
+            Err(e) => {
+                // A capture never fails on this: it only words the answer.
+                warn!(device = serial, error = %e, "could not read which phones are set up for the capture CA");
+                NotInstalled::RealDevice
+            }
         }
     }
 
@@ -936,8 +976,14 @@ impl Network {
     /// Appium starts (docs/adr/0034). Never fails the session: the capture runs either way, and
     /// the answer says whether the phone will trust it. Taken down with the phone's proxy. Bounded
     /// by [`CA_INSTALL_BUDGET`] and [`CA_TAKE_DOWN_BUDGET`], so `automation.start` stays well
-    /// within the Hub's wait.
-    pub async fn install_ca(&self, serial: &str, ca: &crate::capture::CaptureCa) -> CaInstall {
+    /// within the Hub's wait. `hub_reads_user_ca`: the start's capture carried `user_ca`, so a
+    /// real phone set up for the CA may be answered `user_ca` (an older Hub is told `real_device`).
+    pub async fn install_ca(
+        &self,
+        serial: &str,
+        ca: &crate::capture::CaptureCa,
+        hub_reads_user_ca: bool,
+    ) -> CaInstall {
         use crate::emulator_ca::{self, NotInstalled};
         use xenon_proto::{CaptureCaStatus, CaptureStartAnswer};
         let (install_budget, take_down_budget) = self.ca_budgets;
@@ -978,6 +1024,9 @@ impl Network {
                 }
             }
             // Refused before anything was changed.
+            Ok(Err(Err(NotInstalled::RealDevice))) if hub_reads_user_ca => {
+                return not_installed(self.real_device_reason(serial, ca))
+            }
             Ok(Err(Err(why))) => return not_installed(why),
             Ok(Err(Ok(e))) => e,
             Err(_) => anyhow!("the install took longer than {install_budget:?}"),
@@ -1326,7 +1375,7 @@ mod tests {
             DEFAULT_DEVICE_PROXY_PORT,
         ));
         let ca = capture_ca(dir.path());
-        let install = network.install_ca("emulator-5554", &ca).await;
+        let install = network.install_ca("emulator-5554", &ca, true).await;
         assert_eq!(install.answer.ca, CaptureCaStatus::Installed, "{install:?}");
         assert!(install.system_trust);
         assert!(fake.is_mounted());
@@ -1350,26 +1399,58 @@ mod tests {
         use crate::emulator_ca::tests::{FakeAdb, Install};
         let dir = tempfile::tempdir().unwrap();
         let ca = capture_ca(dir.path());
-        for (fake, serial, reason) in [
+        let this_ca = crate::android_capture::ca_sha256(ca.cert_der());
+        // (adb, device, the CA it was set up for, the start carried capture.user_ca, the answer)
+        for (fake, serial, set_up_for, hub_reads_user_ca, reason) in [
             (
                 FakeAdb::new(33, true, false, Install::Ok),
                 "381103b720057ece",
+                None,
+                true,
+                "real_device",
+            ),
+            (
+                FakeAdb::new(33, true, false, Install::Ok),
+                "381103b720057ece",
+                Some(this_ca.as_str()),
+                true,
+                "user_ca",
+            ),
+            // An older Hub would drop the whole start answer on a reason it does not know.
+            (
+                FakeAdb::new(33, true, false, Install::Ok),
+                "381103b720057ece",
+                Some(this_ca.as_str()),
+                false,
                 "real_device",
             ),
             (
                 FakeAdb::new(34, true, false, Install::Ok),
                 "emulator-5554",
+                None,
+                true,
                 "android_14_or_later",
             ),
             (
                 FakeAdb::new(33, false, false, Install::Ok),
                 "emulator-5554",
+                None,
+                true,
                 "no_root",
             ),
         ] {
             let path = fake.dir.path().join("node.net.json");
-            let network = Network::new(fake.adb(), path.clone(), DEFAULT_DEVICE_PROXY_PORT);
-            let answer = network.install_ca(serial, &ca).await.answer;
+            let set_up = fake.dir.path().join("node.android-capture.json");
+            if let Some(sha) = set_up_for {
+                crate::android_capture::record(&set_up, serial, sha, std::time::SystemTime::now())
+                    .unwrap();
+            }
+            let network = Network::new(fake.adb(), path.clone(), DEFAULT_DEVICE_PROXY_PORT)
+                .with_user_ca_records(set_up);
+            let answer = network
+                .install_ca(serial, &ca, hub_reads_user_ca)
+                .await
+                .answer;
             assert_eq!(
                 answer.reason.map(|r| serde_json::to_value(r).unwrap()),
                 Some(serde_json::json!(reason))
@@ -1385,6 +1466,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_phone_set_up_for_another_ca_is_a_real_device() {
+        use crate::emulator_ca::tests::{FakeAdb, Install};
+        let dir = tempfile::tempdir().unwrap();
+        let ca = capture_ca(dir.path());
+        let fake = FakeAdb::new(33, true, false, Install::Ok);
+        let set_up = fake.dir.path().join("node.android-capture.json");
+        crate::android_capture::record(
+            &set_up,
+            "381103b720057ece",
+            "00",
+            std::time::SystemTime::now(),
+        )
+        .unwrap();
+        let network = Network::new(
+            fake.adb(),
+            fake.dir.path().join("node.net.json"),
+            DEFAULT_DEVICE_PROXY_PORT,
+        )
+        .with_user_ca_records(set_up);
+        let answer = network
+            .install_ca("381103b720057ece", &ca, true)
+            .await
+            .answer;
+        assert_eq!(
+            answer.reason,
+            Some(xenon_proto::CaptureCaReason::RealDevice)
+        );
+        assert_eq!(fake.calls(), "", "a real phone is never asked anything");
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_record_is_a_real_device() {
+        use crate::emulator_ca::tests::{FakeAdb, Install};
+        let dir = tempfile::tempdir().unwrap();
+        let ca = capture_ca(dir.path());
+        let fake = FakeAdb::new(33, true, false, Install::Ok);
+        let set_up = fake.dir.path().join("node.android-capture.json");
+        std::fs::write(&set_up, "{").unwrap();
+        let network = Network::new(
+            fake.adb(),
+            fake.dir.path().join("node.net.json"),
+            DEFAULT_DEVICE_PROXY_PORT,
+        )
+        .with_user_ca_records(set_up);
+        let answer = network
+            .install_ca("381103b720057ece", &ca, true)
+            .await
+            .answer;
+        assert_eq!(
+            answer.reason,
+            Some(xenon_proto::CaptureCaReason::RealDevice)
+        );
+        assert_eq!(fake.calls(), "", "a real phone is never asked anything");
+    }
+
+    #[tokio::test]
     async fn a_failed_install_leaves_nothing_mounted_and_the_session_drops_its_record() {
         use crate::emulator_ca::tests::{FakeAdb, Install};
         let dir = tempfile::tempdir().unwrap();
@@ -1393,7 +1530,7 @@ mod tests {
             let fake = FakeAdb::new(33, true, false, install);
             let path = fake.dir.path().join("node.net.json");
             let network = Network::new(fake.adb(), path.clone(), DEFAULT_DEVICE_PROXY_PORT);
-            let install = network.install_ca("emulator-5554", &ca).await;
+            let install = network.install_ca("emulator-5554", &ca, true).await;
             assert_eq!(
                 install.answer.reason,
                 Some(xenon_proto::CaptureCaReason::InstallFailed)
@@ -1420,7 +1557,7 @@ mod tests {
             let mut network = Network::new(fake.adb(), path.clone(), DEFAULT_DEVICE_PROXY_PORT);
             network.ca_budgets = (Duration::from_millis(500), Duration::from_secs(10));
             let started = std::time::Instant::now();
-            let answer = network.install_ca("emulator-5554", &ca).await;
+            let answer = network.install_ca("emulator-5554", &ca, true).await;
             // The start was not held for the script.
             assert!(started.elapsed() < Duration::from_secs(4), "{answer:?}");
             assert_eq!(
@@ -1469,7 +1606,7 @@ mod tests {
         fake.stuck();
         let path = fake.dir.path().join("node.net.json");
         let network = Network::new(fake.adb(), path.clone(), DEFAULT_DEVICE_PROXY_PORT);
-        let install = network.install_ca("emulator-5554", &ca).await;
+        let install = network.install_ca("emulator-5554", &ca, true).await;
         assert_eq!(
             install.answer.ca,
             xenon_proto::CaptureCaStatus::NotInstalled

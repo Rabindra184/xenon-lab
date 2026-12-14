@@ -49,6 +49,9 @@ pub enum NotInstalled {
     NoRoot,
     /// Root was there and the install did not complete; nothing is left mounted.
     Failed,
+    /// A real Android phone set up once for this CA (`crate::android_capture`): the CA is in its
+    /// user store, so only apps that trust user CAs are read.
+    UserCa,
 }
 
 impl NotInstalled {
@@ -58,6 +61,7 @@ impl NotInstalled {
             NotInstalled::Android14 => "android_14_or_later",
             NotInstalled::NoRoot => "no_root",
             NotInstalled::Failed => "install_failed",
+            NotInstalled::UserCa => "user_ca",
         }
     }
 
@@ -69,6 +73,7 @@ impl NotInstalled {
             NotInstalled::Android14 => R::Android14OrLater,
             NotInstalled::NoRoot => R::NoRoot,
             NotInstalled::Failed => R::InstallFailed,
+            NotInstalled::UserCa => R::UserCa,
         }
     }
 }
@@ -1015,7 +1020,7 @@ esac
             records.clone(),
             crate::net_tunnel::DEFAULT_DEVICE_PROXY_PORT,
         );
-        let answer = network.install_ca(&serial, &ca).await.answer;
+        let answer = network.install_ca(&serial, &ca, true).await.answer;
         assert_eq!(
             answer.ca,
             xenon_proto::CaptureCaStatus::Installed,

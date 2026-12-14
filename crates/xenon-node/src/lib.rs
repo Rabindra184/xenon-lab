@@ -3,6 +3,7 @@
 
 pub mod adb;
 pub mod android_agent;
+pub mod android_capture;
 pub mod apps;
 pub mod artifacts;
 pub mod audio;

@@ -89,6 +89,9 @@ pub struct CaptureConfig {
     /// (ios_proxy), and the test servers on loopback in tests. The machine's own addresses stay
     /// refused where the caller asks (`OwnGuard`).
     pub allow_private: bool,
+    /// The Hub reads the CA reason `user_ca`. An older Hub's strict parse of the start's answer
+    /// would drop the whole answer on a reason it does not know, so it is told `real_device`.
+    pub user_ca: bool,
 }
 
 pub fn parse_config(params: &Map<String, Value>) -> Result<Option<CaptureConfig>> {
@@ -139,6 +142,10 @@ pub fn parse_config(params: &Map<String, Value>) -> Result<Option<CaptureConfig>
         exclude: strings("exclude_hosts")?,
         mocks,
         allow_private: false,
+        user_ca: capture
+            .get("user_ca")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     }))
 }
 
@@ -2012,6 +2019,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reads_user_ca_only_from_a_hub_that_sends_it() {
+        let parse = |capture: Value| {
+            let Value::Object(params) = json!({ "capture": capture }) else {
+                unreachable!()
+            };
+            parse_config(&params).unwrap().unwrap().user_ca
+        };
+        assert!(!parse(json!({})), "an older Hub sends no user_ca");
+        assert!(parse(json!({ "user_ca": true })));
+        assert!(!parse(json!({ "user_ca": "yes" })));
+    }
+
+    #[test]
     fn matches_hosts_and_urls_like_the_plugin() {
         assert!(host_matches("*", "a.b"));
         assert!(host_matches("*.example.com", "api.example.com"));
@@ -2223,6 +2243,7 @@ mod tests {
             exclude: vec![],
             mocks: vec![],
             allow_private: true,
+            user_ca: false,
         };
         Capture::new("s1", config, ca, client_config(&[]).unwrap()).unwrap()
     }
@@ -2607,6 +2628,7 @@ mod proxy_tests {
             exclude: vec![],
             mocks: vec![],
             allow_private,
+            user_ca: false,
         };
         let capture = Capture::new("s1", config, ca, client_config(&extra).unwrap()).unwrap();
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2716,6 +2738,7 @@ mod proxy_tests {
             exclude: vec![],
             mocks: vec![],
             allow_private: false,
+            user_ca: false,
         };
         let client = client_config(&[]).unwrap();
         let open = Capture::new("s1", config(vec![]), ca.clone(), client.clone()).unwrap();

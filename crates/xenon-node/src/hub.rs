@@ -112,11 +112,14 @@ impl Agent {
     ) -> Result<Self> {
         let book = Arc::new(Mutex::new(LeaseBook::new(state.newest_tokens.clone())));
         let uploads = Arc::new(Uploads::new()?);
-        let network = Arc::new(Network::new(
-            config.adb.clone(),
-            Network::records_path(&config.state_path),
-            config.net_proxy_device_port,
-        ));
+        let network = Arc::new(
+            Network::new(
+                config.adb.clone(),
+                Network::records_path(&config.state_path),
+                config.net_proxy_device_port,
+            )
+            .with_user_ca_records(crate::android_capture::records_path(&config.state_path)),
+        );
         // The capture CA is made once and kept beside the state (docs/adr/0034); without it, no
         // session is captured, and capturing sessions are refused.
         let capture_ca = match crate::capture::CaptureCa::load_or_create(&config.state_path) {

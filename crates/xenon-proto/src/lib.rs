@@ -333,6 +333,10 @@ pub enum CaptureCaReason {
     /// Root was there and the install did not complete.
     #[serde(rename = "install_failed")]
     InstallFailed,
+    /// A real Android phone set up with `xenon-node android-capture-setup` for this CA: it is in
+    /// the phone's user store, so only apps that trust user CAs are read.
+    #[serde(rename = "user_ca")]
+    UserCa,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

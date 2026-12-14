@@ -285,6 +285,7 @@ const CA_REASONS: ReadonlySet<string> = new Set([
   'android_14_or_later',
   'no_root',
   'install_failed',
+  'user_ca',
 ]);
 
 /**

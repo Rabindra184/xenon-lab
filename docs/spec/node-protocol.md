@@ -124,8 +124,10 @@ answered in `network.loss_ppm` / `network.loss_not_applied` as `device.network` 
 `capture` is there only when the start carried `capture`: `{ ca: installed | not_installed,
 reason? }` says whether the Node put its capture CA in the device's system trust store before
 Appium started (ADR-0034 amendment: an Android emulator below API 34 with root reachable without
-restarting adbd; `reason` is `real_device`, `android_14_or_later`, `no_root` or
-`install_failed`). The capture runs either way; a Hub reads an answer without it (an older Node)
+restarting adbd; `reason` is `real_device`, `user_ca`, `android_14_or_later`, `no_root` or
+`install_failed`; the Node answers `user_ca` only to a Hub that sends `capture.user_ca: true` on
+`automation.start`, and it means a real phone set up with `xenon-node android-capture-setup` for
+this CA, not verified). The capture runs either way; a Hub reads an answer without it (an older Node)
 as not installed. An emulator the Node probed able at attach lists the device capability
 `network.capture.ca` in its inventory.
 

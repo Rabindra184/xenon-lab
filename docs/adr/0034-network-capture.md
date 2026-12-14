@@ -191,7 +191,8 @@ connection.
 **The CA bundle.** `GET /xenon/api/v1/network-capture/ca` (`devices:read`) answers the PEM
 certificates of the organisation's Nodes. Each Node reports its own in `node.hello`
 (`capture_ca_pem`). A team adds the bundle to its debug build's `network_security_config` to see
-its own HTTPS. Nothing is installed on a real phone.
+its own HTTPS. The Node installs nothing on a real phone (a person does, see the amendment of
+2026-12-14).
 
 ### Amendment 2026-11-29: the CA on emulators (XEN-136)
 
@@ -256,7 +257,7 @@ session, so apps that trust only the system store (Chrome, and any app without a
   and after a start that failed. Each undo is kept until it succeeds, independently of the
   other. A rebooted emulator has no mount: the record is dropped without root.
 - The capture never depends on it: the start answers `capture {ca: installed | not_installed,
-reason?}` (`real_device`, `android_14_or_later`, `no_root`, `install_failed`), the session
+reason?}` (`real_device`, `user_ca`, `android_14_or_later`, `no_root`, `install_failed`), the session
   runs either way, and the Hub audits `caInstalled` (and `caReason`) on
   `session.network_capture`.
 - An emulator the attach probe found able is listed with the device capability
@@ -389,6 +390,60 @@ dedicated test phones, so that is acceptable.
 - Every Wi-Fi connection of a set-up phone passes the Node while it runs. Nothing but a capturing
   session records or decrypts it.
 
+### Amendment 2026-12-14: a user CA on real Android phones
+
+A real Android phone has no root to put the CA in the system store, and the Node never installs
+anything on one. A person can install the CA as a user certificate, once, from the phone's own
+settings, and the Node then says so at a capturing session's start.
+
+**Decided:**
+
+- **Setup, once per phone** (`xenon-node android-capture-setup --serial <serial>`, as the Node's
+  user and with its environment; `XENON_ADB` names adb): refuses an emulator serial; needs the Node
+  to have started once (it makes `<state>.capture-ca.pem`); needs `adb get-state` to say `device`.
+  It pushes the PEM to `/sdcard/Download/xenon-capture-ca.crt`, opens Settings > Security (failing
+  to is only a line in the output), records the phone, and prints the taps (Install from device
+  storage, CA certificate, the file) and the `debug-overrides` snippet below. The person
+  does the install on the phone; the Node cannot, and does not read the phone's user store.
+- **The record**: `<state>.android-capture.json` (0600), `{serial: {ca_sha256, set_up_at}}`, the
+  SHA-256 of the CA's DER. It is written only after the push succeeded. Run setup again after the
+  Node's capture CA changes: the old record then no longer matches.
+- **The answer**: for a real phone whose record matches the current CA, the start answers
+  `capture {ca: not_installed, reason: user_ca}`, otherwise `real_device`. `user_ca` means
+  "set up with the command", **not verified**: with no root the user store cannot be read, and the
+  person may have skipped the install or removed it later. The HAR is the proof. The Node answers
+  `user_ca` only when the Hub's `automation.start` capture parameters carry `user_ca: true` (the Hub
+  sends it on every capture): an older Hub parses the start result strictly and would drop the
+  whole answer for a reason it does not know. The Hub accepts `user_ca` in its list of reasons and
+  audits it as `caReason`. An unreadable record answers `real_device` with a warning; the start
+  never fails because of it.
+- **What is read**: Chrome, which trusts user CAs, and an app's debug build that opts in:
+
+  ```xml
+  <network-security-config>
+    <debug-overrides>
+      <trust-anchors>
+        <certificates src="user" />
+      </trust-anchors>
+    </debug-overrides>
+  </network-security-config>
+  ```
+
+  as `res/xml/network_security_config.xml`, named by `android:networkSecurityConfig` on
+  `<application>`; release builds stay unchanged. This is the Node's CA, the same one the CA
+  bundle route answers.
+
+- **What is not read**: other apps. From Android 7 an app trusts user CAs only if it says so, so
+  these refuse our certificate and are passed through untouched from then on, as on an iPhone.
+- Emulators are unchanged (the system-store mount above).
+
+**Consequences:**
+
+- Real-device acceptance (decrypted HTTPS in Chrome, a debug build with the snippet, a release
+  app passed through) is pending.
+- A phone whose user later removed or replaced the CA still answers `user_ca`, since the record
+  cannot see the phone's store, until its record is replaced; the HAR shows `not_decrypted` entries.
+
 ## Consequences
 
 - The Node now dials targets for a phone. It does so only for a session that asked for capture
@@ -396,8 +451,8 @@ dedicated test phones, so that is acceptable.
   only to public addresses, and never to its own machine or networks. This amends ADR-0025's
   "the Node never dials a target" and the constitution's least-access note.
 - Not built:
-  - installing the CA on real phones, on Android 14 and later, and on emulators without root
-    (`google_apis_playstore`); see the amendment;
+  - the Node installing the CA on real phones (a person does, once; see the amendment of
+    2026-12-14), on Android 14 and later, and on emulators without root (`google_apis_playstore`);
   - iOS simulators, and cellular on an iPhone (see the iPhone amendment);
   - HTTP/2 to the phone (apps fall back to HTTP/1.1);
   - HTTP/3 and other UDP;

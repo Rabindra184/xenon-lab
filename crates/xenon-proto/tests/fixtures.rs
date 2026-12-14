@@ -44,6 +44,25 @@ fn reads_the_capture_ca_answer_of_automation_start() {
 }
 
 #[test]
+fn reads_a_real_phone_set_up_for_the_capture_ca() {
+    use xenon_proto::AutomationStartResult;
+    let fixture = fixtures("valid.json")
+        .into_iter()
+        .find(|m| m["payload"]["command_id"] == "cmd-automation-capture-user-ca")
+        .unwrap();
+    let result: AutomationStartResult =
+        serde_json::from_value(fixture["payload"]["result"].clone()).unwrap();
+    assert_eq!(
+        result.capture.clone().unwrap().reason,
+        Some(xenon_proto::CaptureCaReason::UserCa)
+    );
+    assert_eq!(
+        serde_json::to_value(&result).unwrap(),
+        fixture["payload"]["result"]
+    );
+}
+
+#[test]
 fn reads_the_network_answer_of_automation_start() {
     use xenon_proto::AutomationStartResult;
     let fixture = fixtures("valid.json")
