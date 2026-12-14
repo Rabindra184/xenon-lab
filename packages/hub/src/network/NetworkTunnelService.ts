@@ -385,7 +385,13 @@ export class NetworkTunnelService {
   async recordUse(
     p: Principal,
     tunnelId: string,
-    detail: { sessionId: string; udid: string; ports: string; proxy: boolean },
+    detail: {
+      sessionId: string;
+      udid: string;
+      ports: string;
+      proxy: boolean;
+      platform: 'android' | 'ios';
+    },
   ): Promise<void> {
     await this.audit?.record({
       orgId: p.orgId,

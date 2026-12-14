@@ -142,6 +142,21 @@ function framesOf(ws: WebSocket): Frame[] {
       return client;
     }
 
+    /** The tunnel Node's devices; its iPhone set up for network routing (ADR-0025) or not. */
+    const inventory = (iphoneSetUp: boolean) =>
+      [
+        { udid: 'pixel-tun' },
+        {
+          udid: 'iphone-tun',
+          platform: 'ios',
+          capabilities: iphoneSetUp ? ['network.capture', 'network.tunnel'] : ['network.capture'],
+        },
+      ] as any[];
+    const iphoneLists = async (capability: string) => {
+      const d = await db.device.findFirst({ where: { udid: 'iphone-tun' } });
+      return JSON.parse(d?.reportedCapabilities ?? '[]').includes(capability);
+    };
+
     const leases = () => db.deviceLease.count({ where: { state: 'ACTIVE', kind: 'OWNERSHIP' } });
     const auditOf = (action: string, tunnelId: string) =>
       db.auditEvent.findMany({
@@ -224,7 +239,7 @@ function framesOf(ws: WebSocket): Frame[] {
         enrollmentToken: oldToken,
         supportedCommands: supported,
       });
-      node.inventory([{ udid: 'pixel-tun' }, { udid: 'iphone-tun', platform: 'ios' }]);
+      node.inventory(inventory(true));
       oldNode.inventory([{ udid: 'pixel-old' }]);
       await until(
         'devices registered',
@@ -345,21 +360,138 @@ function framesOf(ws: WebSocket): Frame[] {
         expect(uses.map((e: any) => e.reason)).to.deep.equal(['not_owner', 'not_owner']);
       });
 
-      it('refuses an owner whose client is not attached, iOS, and ports outside the allowlist', async () => {
+      it('refuses an owner whose client is not attached, and ports outside the allowlist', async () => {
         const id = await tunnelOf(owner.headers);
         const detached = await newSession(owner.key, { 'xenon:networkTunnel': id });
         expect(detached.status).to.equal(400);
         expect(detached.body.value.message).to.match(/no client attached/);
         await attach(id, owner.key, ['*:*']);
-        const ios = await newSession(owner.key, { platformName: 'iOS', 'xenon:networkTunnel': id });
-        expect([ios.status, ios.body.value.message]).to.deep.include(400);
-        expect(ios.body.value.message).to.match(/not available on iOS/);
         const port = await newSession(owner.key, {
           'xenon:networkTunnel': id,
           'xenon:networkPorts': [4444],
         });
         expect(port.status).to.equal(400);
         expect(await leases()).to.equal(0);
+      });
+
+      it('refuses iOS tunnel sessions with ports, with networkProxy false, on a simulator, or with no iPhone set up', async () => {
+        const id = await tunnelOf(owner.headers);
+        await attach(id, owner.key, ['*:*']);
+        const ios = (caps: object) =>
+          newSession(owner.key, { platformName: 'iOS', 'xenon:networkTunnel': id, ...caps });
+        const ports = await ios({ 'xenon:networkPorts': [3000] });
+        expect([ports.status, ports.body.value.message]).to.deep.equal([
+          400,
+          'xenon:networkPorts is not available on iOS: the phone sends localhost directly, see docs/adr/0025',
+        ]);
+        const noProxy = await ios({ 'xenon:networkProxy': false });
+        expect(noProxy.status).to.equal(400);
+        expect(noProxy.body.value.message).to.match(/xenon:networkProxy .*iOS/);
+        const simulator = await ios({ 'xenon:deviceType': 'simulator' });
+        expect(simulator.status).to.equal(400);
+        expect(simulator.body.value.message).to.match(/simulators/);
+        node.inventory(inventory(false));
+        await until('iPhone no longer set up', async () => !(await iphoneLists('network.tunnel')));
+        try {
+          const none = await ios({});
+          expect([none.status, none.body.value.message]).to.deep.equal([
+            400,
+            'No iPhone here is set up for network tunnels: run xenon-node ios-capture-setup --udid <udid> on its Node (with XENON_IOS_CAPTURE_PRIVATE on) and follow the steps it prints (docs/adr/0025)',
+          ]);
+        } finally {
+          node.inventory(inventory(true));
+          await until('iPhone set up again', () => iphoneLists('network.tunnel'));
+        }
+        expect(await leases()).to.equal(0);
+        expect(await db.sessionRequest.count()).to.equal(0);
+      });
+
+      it('ends, unquarantined, a session naming no platform on an iPhone that cannot serve its tunnel', async () => {
+        const id = await tunnelOf(owner.headers);
+        await attach(id, owner.key, ['*:*']);
+        // Naming no platform skips the iOS checks made before the lease; the grant still checks.
+        const noPlatform = (caps: object) =>
+          newSession(owner.key, {
+            platformName: undefined,
+            'xenon:networkTunnel': id,
+            'appium:udid': 'iphone-tun',
+            ...caps,
+          });
+        const backAvailable = () =>
+          until('iPhone back', async () => {
+            const d = await db.device.findFirst({ where: { udid: 'iphone-tun' } });
+            return d.lifecycleState === 'AVAILABLE' && d.grantFailures === 0;
+          });
+        const ports = await noPlatform({ 'xenon:networkPorts': [3000] });
+        expect(ports.status).to.equal(500);
+        expect(ports.body.value.message).to.match(/takes no xenon:networkPorts/);
+        await backAvailable();
+        node.inventory(inventory(false));
+        await until('iPhone no longer set up', async () => !(await iphoneLists('network.tunnel')));
+        try {
+          const res = await noPlatform({});
+          expect(res.status).to.equal(500);
+          expect(res.body.value.message).to.equal(
+            'Xenon could not route the tunnel: the iPhone does not serve network tunnels',
+          );
+          await backAvailable();
+        } finally {
+          node.inventory(inventory(true));
+          await until('iPhone set up again', () => iphoneLists('network.tunnel'));
+        }
+        const automationStarts = node.commands.filter(
+          (c) => c.command_type === 'automation.start' && c.device_udid === 'iphone-tun',
+        );
+        expect(automationStarts).to.have.length(0);
+      });
+
+      it("routes an iPhone's stream to the owner's client when the iPhone lists network.tunnel", async () => {
+        const id = await tunnelOf(owner.headers);
+        await attach(id, owner.key, [`127.0.0.1:${targetPort}`]);
+        const created = await newSession(owner.key, {
+          platformName: 'iOS',
+          'xenon:networkTunnel': id,
+          'appium:udid': 'iphone-tun',
+        }).expect(200);
+        const sessionId = created.body.value.sessionId;
+        const params = node.netParams[node.netParams.length - 1];
+        expect(params).to.include({ proxy: true });
+        expect(params.ports).to.deep.equal([]);
+        const channel = node.netChannels.get(params.channel_id)!;
+        const frames = framesOf(channel);
+
+        channel.send(encodeFrame(FRAME_OPEN, 1, '10.0.0.1:22'));
+        await until('refused', () => frames.some((f) => f.type === FRAME_CLOSE && f.stream === 1));
+        expect(frames.find((f) => f.stream === 1)!.payload.toString()).to.equal(
+          'host not in this tunnel',
+        );
+
+        channel.send(encodeFrame(FRAME_OPEN, 2, `127.0.0.1:${targetPort}`));
+        await until('opened', () => frames.some((f) => f.type === FRAME_OPENED && f.stream === 2));
+        channel.send(
+          encodeFrame(FRAME_DATA, 2, `GET /hello HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n`),
+        );
+        await until('answered', () =>
+          frames.some((f) => f.type === FRAME_DATA && f.stream === 2 && f.payload.length === 0),
+        );
+        channel.send(encodeFrame(FRAME_DATA, 2));
+        await until('closed', () => frames.some((f) => f.type === FRAME_CLOSE && f.stream === 2));
+        const body = Buffer.concat(
+          frames.filter((f) => f.type === FRAME_DATA && f.stream === 2).map((f) => f.payload),
+        ).toString();
+        expect(body).to.match(/^HTTP\/1.1 200/);
+        expect(body).to.contain('private /hello');
+
+        await quit(owner.key, sessionId).expect(200);
+        await until('channel closed', () => channel.readyState === WebSocket.CLOSED);
+        const uses = await auditOf('network_tunnel.use', id);
+        expect(uses).to.have.length(1);
+        expect(JSON.parse(JSON.stringify(uses[0].detail))).to.include({
+          udid: 'iphone-tun',
+          ports: '',
+          proxy: true,
+          platform: 'ios',
+        });
       });
 
       it('ends the session, unquarantined, when the device cannot serve the tunnel', async () => {
@@ -435,6 +567,7 @@ function framesOf(ws: WebSocket): Frame[] {
           udid: 'pixel-tun',
           ports: '3000',
           proxy: true,
+          platform: 'android',
         });
         expect(await auditOf('network_tunnel.create', id)).to.have.length(1);
         expect(await auditOf('network_tunnel.connect', id)).to.have.length(1);
