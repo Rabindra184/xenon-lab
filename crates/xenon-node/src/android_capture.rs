@@ -56,6 +56,8 @@ pub fn record(path: &Path, serial: &str, ca_sha256: &str, at: SystemTime) -> Res
     let bytes = serde_json::to_vec_pretty(&phones)?;
     // A temp file renamed over the record, so a reader never sees half a write.
     let tmp = path.with_extension("json.tmp");
+    // A stale temp file would keep its own mode through the open below; 0600 holds only for a new one.
+    let _ = std::fs::remove_file(&tmp);
     let mut options = std::fs::OpenOptions::new();
     options.create(true).truncate(true).write(true);
     #[cfg(unix)]
@@ -170,7 +172,7 @@ pub async fn run_setup(adb: &str, state_path: &Path, serial: &str) -> Result<Str
     // over adb is not indexed until something asks; without this it shows "No files". Best
     // effort: a phone that ignores the broadcast still finds the file through another picker.
     let scan_uri = format!("file://{PHONE_CA_PATH}");
-    let _ = adb_run(
+    let scanned = adb_run(
         adb,
         &[
             "-s",
@@ -212,6 +214,11 @@ pub async fn run_setup(adb: &str, state_path: &Path, serial: &str) -> Result<Str
     )?;
 
     let mut text = format!("Pushed the capture CA to {serial} as Download/xenon-capture-ca.crt.\n");
+    if !matches!(&scanned, Ok(out) if out.ok) {
+        text.push_str(
+            "The phone may not list the file yet; see step 4 if its picker shows no files.\n",
+        );
+    }
     match settings {
         None => text.push_str("The phone's security settings are open.\n"),
         Some(why) => text.push_str(&format!(
@@ -228,7 +235,8 @@ On the phone:
   1. Settings > Security (Samsung: Biometrics and security > Other security settings).
   2. Install from device storage (or Encryption & credentials > Install a certificate).
   3. CA certificate (accept the warning).
-  4. Pick Download/xenon-capture-ca.crt. The phone may ask for your screen lock first.
+  4. Pick Download/xenon-capture-ca.crt. The phone may ask for your screen lock first. If the
+     picker shows no files, open Download from its menu, or browse to it in the Files app.
 
 Then open Chrome through a capturing session to check: its HTTPS shows in the live view and the HAR.
 
@@ -316,7 +324,7 @@ mod tests {
         );
     }
 
-    // A fake adb: logs its arguments to `log`, answers `get-state` from `state`, fails a push
+    // A fake adb (a /bin/sh script, so these tests are unix only): logs its arguments to `log`, answers `get-state` from `state`, fails a push
     // when `push_fails` exists, and answers `am start` from `am_out` (exit 0, as real phones do).
     struct Fake {
         dir: tempfile::TempDir,
@@ -361,6 +369,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn sets_up_a_phone() {
         let f = Fake::new("device", true);
@@ -388,6 +397,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_daemon_banner_on_stderr_does_not_refuse_a_good_phone() {
         let f = Fake::new("device", true);
@@ -401,6 +411,7 @@ mod tests {
         assert!(f.recorded());
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn refuses_an_emulator() {
         let f = Fake::new("device", true);
@@ -412,6 +423,7 @@ mod tests {
         assert!(!f.recorded());
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn refuses_before_the_node_made_its_ca() {
         let f = Fake::new("device", false);
@@ -427,6 +439,7 @@ mod tests {
         assert!(!f.recorded());
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn refuses_an_unauthorized_phone() {
         let f = Fake::new("unauthorized", true);
@@ -436,6 +449,7 @@ mod tests {
         assert!(!f.recorded());
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_failed_push_records_nothing() {
         let f = Fake::new("device", true);
@@ -445,6 +459,22 @@ mod tests {
         assert!(!f.recorded());
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_media_scan_still_sets_up_and_says_where_to_look() {
+        let f = Fake::new("device", true);
+        let script = std::fs::read_to_string(&f.adb).unwrap().replace(
+            " shell) cat",
+            " shell) if [ \"$5\" = broadcast ]; then echo 'Security exception' >&2; exit 1; fi; cat",
+        );
+        std::fs::write(&f.adb, script).unwrap();
+        let text = run_setup(&f.adb, &f.state_path, "S9").await.unwrap();
+        assert!(text.contains("may not list the file yet"), "{text}");
+        assert!(text.contains("open Download from its menu"), "{text}");
+        assert!(f.recorded());
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn settings_not_opening_still_sets_up() {
         let f = Fake::new("device", true);

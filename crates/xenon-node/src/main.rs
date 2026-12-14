@@ -73,7 +73,7 @@ async fn main() -> Result<()> {
     let ios_setup = args.first().map(String::as_str) == Some("ios-capture-setup");
     let android_setup = args.first().map(String::as_str) == Some("android-capture-setup");
     // Both setup commands are one-shot tools: no telemetry, no open-files raise.
-    let ios_setup_or_android = ios_setup || android_setup;
+    let setup_command = ios_setup || android_setup;
     // The log filter is the log's alone, so RUST_LOG never decides what spans are exported; the
     // Node's own spans (telemetry::TARGET) never show in the log.
     let log = telemetry::log_layer(
@@ -84,28 +84,26 @@ async fn main() -> Result<()> {
     // Logged once the log is up. Never the endpoint itself: it may carry credentials.
     let mut spans_failed = None;
     let mut exporting_to = None;
-    let telemetry =
-        if !run_test && !ios_setup_or_android && telemetry::enabled(telemetry::process_env) {
-            match telemetry::endpoint(telemetry::process_env) {
-                Err(why) => {
-                    spans_failed = Some(why);
+    let telemetry = if !run_test && !setup_command && telemetry::enabled(telemetry::process_env) {
+        match telemetry::endpoint(telemetry::process_env) {
+            Err(why) => {
+                spans_failed = Some(why);
+                None
+            }
+            Ok(endpoint) => match telemetry::Telemetry::start(&endpoint, telemetry::resource()) {
+                Ok(t) => {
+                    exporting_to = Some(telemetry::endpoint_for_log(&endpoint));
+                    Some(t)
+                }
+                Err(e) => {
+                    spans_failed = Some(e.to_string());
                     None
                 }
-                Ok(endpoint) => match telemetry::Telemetry::start(&endpoint, telemetry::resource())
-                {
-                    Ok(t) => {
-                        exporting_to = Some(telemetry::endpoint_for_log(&endpoint));
-                        Some(t)
-                    }
-                    Err(e) => {
-                        spans_failed = Some(e.to_string());
-                        None
-                    }
-                },
-            }
-        } else {
-            None
-        };
+            },
+        }
+    } else {
+        None
+    };
     let spans = telemetry.as_ref().map(|t| t.layer());
     tracing_subscriber::registry().with(log).with(spans).init();
     if let Some(why) = spans_failed {
@@ -117,7 +115,7 @@ async fn main() -> Result<()> {
     // Before anything opens a socket. A failure leaves the limit as it was: worth a warning, not
     // a refusal to start.
     #[cfg(unix)]
-    if !run_test && !ios_setup_or_android {
+    if !run_test && !setup_command {
         match xenon_node::limits::raise_open_files_limit() {
             Ok((before, after)) if after != before => {
                 info!(before, after, "raised the open files limit")
