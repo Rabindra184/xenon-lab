@@ -1328,6 +1328,21 @@ impl Capture {
             .cloned()
     }
 
+    /// Whether a mock may answer requests to `host:port` without the upstream: one whose URL
+    /// matches the host's root, or names the host. Such a host is never probed (`connect`), so
+    /// a mocked server is not contacted and a mock still answers when the server is down.
+    fn mocks_host(&self, host: &str, port: u16) -> bool {
+        let host = host.to_ascii_lowercase();
+        let root = format!("https://{host}:{port}/");
+        let bare = format!("https://{host}/");
+        self.rules.lock().unwrap().iter().any(|r| {
+            r.raw.get("respondWith").is_some() && {
+                let url = r.url.to_ascii_lowercase();
+                url.contains(&host) || url_matches(&url, &root) || url_matches(&url, &bare)
+            }
+        })
+    }
+
     fn recorded(&self, host: &str) -> bool {
         let host = host.to_ascii_lowercase();
         (self.config.include.is_empty()
@@ -1772,7 +1787,12 @@ impl Capture {
             // Before the phone's handshake is accepted: once it is, a browser that tried HTTPS
             // on a port that only speaks plain HTTP has no TLS failure to fall back on.
             let probing = Instant::now();
-            if let Some(reason) = me.answers_no_tls(&upstream, &host, port).await {
+            let reason = if me.mocks_host(&host, port) {
+                None
+            } else {
+                me.answers_no_tls(&upstream, &host, port).await
+            };
+            if let Some(reason) = reason {
                 let entry = me.new_entry("CONNECT", &format!("https://{host}:{port}"), &host);
                 me.fail(entry, probing, "not_tls", reason);
                 // Dropped unanswered: the phone's TLS fails as it would without the capture.
@@ -3076,6 +3096,40 @@ mod proxy_tests {
         assert_eq!(
             capture.entries()[0].failure.as_ref().unwrap().kind,
             "not_tls"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_mocked_host_is_not_probed_and_its_mock_still_answers() {
+        // A server that would refuse TLS, counting every connection it gets.
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up = l.local_addr().unwrap().port();
+        let contacted = Arc::new(AtomicU64::new(0));
+        let seen = contacted.clone();
+        tokio::spawn(async move {
+            while let Ok((s, _)) = l.accept().await {
+                seen.fetch_add(1, Ordering::SeqCst);
+                drop(s);
+            }
+        });
+        let (capture, port, pem) = proxy(true, None).await;
+        capture
+            .add_rule(&json!({
+                "match": { "url": format!("https://localhost:{up}/*") },
+                "respondWith": { "status": 200, "body": { "mocked": true } },
+            }))
+            .unwrap();
+        let res = client(port, Some(&pem))
+            .get(format!("https://localhost:{up}/api"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 200);
+        assert_eq!(json_of(res).await["mocked"], true);
+        assert_eq!(
+            contacted.load(Ordering::SeqCst),
+            0,
+            "the server was not contacted"
         );
     }
 

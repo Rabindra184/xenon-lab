@@ -465,6 +465,9 @@ exchanges are left out of it, and `upstream_tls` was one.
   is dropped unanswered, so its own handshake fails and a browser can fall back to `http://`.
   Recorded as a `CONNECT` with `_failure: "not_tls"`, status `0` and the reason as `comment`; it
   is kept in the HAR like `not_decrypted`.
+- A host a mock may answer (a `respondWith` rule whose URL names the host or matches its root)
+  is not probed: a mocked server is never contacted for it, and the mock answers even when that
+  server is down. A mock whose URL names no host (`*/v1/users*`) does not count.
 - The host is not marked pass-through: that mark is per host, and the same name may speak TLS on
   another port. Each such `CONNECT` is asked again.
 - Everything else is as before: a server that speaks TLS is decrypted; a certificate that does
