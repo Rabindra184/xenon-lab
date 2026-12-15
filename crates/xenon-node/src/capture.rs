@@ -48,6 +48,9 @@ use tracing::{debug, info, warn};
 pub const CAPABILITY: &str = "network.capture";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long the phone's handshake waits on the question "does this port speak TLS" (`connect`):
+/// no answer in time is not taken as "no", and the requests report the slow upstream as before.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 /// A body larger than this is not buffered for a rewrite; it passes unchanged.
 const REWRITE_LIMIT: usize = 16 * 1024 * 1024;
 /// The most a `network.capture` answer's value may take. The Hub's `/ws/nodes` socket takes
@@ -1056,6 +1059,8 @@ pub struct Capture {
     rules: Mutex<Vec<Rule>>,
     log: Mutex<Log>,
     passthrough: Mutex<HashSet<String>>,
+    /// `host:port`s that answered the probe with TLS, so later connections are not probed again.
+    speaks_tls: Mutex<HashSet<String>>,
     counter: AtomicU64,
     /// The CA is in the device's system trust store (XEN-136): every app that trusts the store is
     /// decrypted, so [`SYSTEM_HOSTS`] are passed through unless the session named its hosts.
@@ -1160,6 +1165,7 @@ impl Capture {
             rules: Mutex::new(Vec::new()),
             log: Mutex::new(Log::default()),
             passthrough: Mutex::new(HashSet::new()),
+            speaks_tls: Mutex::new(HashSet::new()),
             counter: AtomicU64::new(0),
             system_trust: AtomicBool::new(false),
             closed: CancellationToken::new(),
@@ -1839,26 +1845,32 @@ impl Capture {
 
     /// Why `host:port` does not speak TLS, found by opening a verified TLS connection to it the
     /// way `send_upstream` would and dropping it: the server answered something that is not TLS,
-    /// closed, or never finished the handshake. None when it did speak TLS, and when the question
-    /// cannot be put (the dial failed, the name is no host name): those stay with the requests,
-    /// which a mock may answer without the upstream. A certificate that did not verify is TLS
-    /// too, refused per request as before.
+    /// or closed under the handshake. None when it did speak TLS (remembered for the session, so
+    /// asked once per `host:port`), and when the question cannot be put in `PROBE_TIMEOUT` (the
+    /// dial failed or was slow, the name is no host name, the handshake was slow): those stay
+    /// with the requests, which a mock may answer without the upstream. A certificate that did
+    /// not verify is TLS too, refused per request as before.
     async fn answers_no_tls(&self, upstream: &Upstream, host: &str, port: u16) -> Option<String> {
+        let key = format!("{}:{port}", host.to_ascii_lowercase());
+        if self.speaks_tls.lock().unwrap().contains(&key) {
+            return None;
+        }
         let name = ServerName::try_from(host.to_string()).ok()?;
-        let (stream, _) = upstream.dial(host, port).await.ok()?;
         let connector = TlsConnector::from(self.tls_client.clone());
-        match timeout(HANDSHAKE_TIMEOUT, connector.connect(name, stream)).await {
-            Ok(Ok(_)) => None,
-            Ok(Err(e)) if not_tls(&e) => Some(format!(
+        let probe = async {
+            let (stream, _) = upstream.dial(host, port).await.ok()?;
+            Some(connector.connect(name, stream).await)
+        };
+        match timeout(PROBE_TIMEOUT, probe).await {
+            Ok(Some(Ok(_))) => {
+                self.speaks_tls.lock().unwrap().insert(key);
+                None
+            }
+            Ok(Some(Err(e))) if not_tls(&e) => Some(format!(
                 "the server on port {port} did not answer TLS ({e}); the phone's handshake was \
                  refused so that it can use http:// instead"
             )),
-            Ok(Err(_)) => None,
-            Err(_) => Some(format!(
-                "the server on port {port} did not finish a TLS handshake in {}s; the phone's \
-                 handshake was refused",
-                HANDSHAKE_TIMEOUT.as_secs()
-            )),
+            _ => None,
         }
     }
 

@@ -190,8 +190,15 @@ export const harFailed = (r: HarRow): boolean =>
  */
 export const harNotDecrypted = (r: HarRow): boolean => r.failure === 'not_decrypted';
 
+/**
+ * The port spoke no TLS, so the Node refused the phone's HTTPS attempt and a browser went on over
+ * `http://` (ADR-0034, 2026-12-15). Not a failed request: the page itself loaded.
+ */
+export const harNotTls = (r: HarRow): boolean => r.failure === 'not_tls';
+
 /** What the panel counts and filters as failed: a failed exchange, not an unread one. */
-export const harRequestFailed = (r: HarRow): boolean => harFailed(r) && !harNotDecrypted(r);
+export const harRequestFailed = (r: HarRow): boolean =>
+  harFailed(r) && !harNotDecrypted(r) && !harNotTls(r);
 
 /** Whether every word of `query` appears in the row's method, URL, status or type. */
 export function harMatches(r: HarRow, query: string): boolean {
