@@ -688,13 +688,17 @@ impl Entry {
 }
 
 /// A failure the HAR keeps: a host whose client refused the capture certificate is passed through
-/// from then on, and a HAR without it would hide that the phone talked to it at all.
+/// from then on, and one whose server answered no TLS had the phone's handshake refused (it retries
+/// over `http://`); a HAR without either would hide that the phone talked to it at all.
 fn kept_in_har(e: &Entry) -> bool {
-    e.failure.as_ref().is_none_or(|f| f.kind == "not_decrypted")
+    e.failure
+        .as_ref()
+        .is_none_or(|f| f.kind == "not_decrypted" || f.kind == "not_tls")
 }
 
 /// HAR 1.2 of `entries`. Failed exchanges are left out as the plugin does, except a host that
-/// refused the capture certificate, kept as a CONNECT with status 0 and the reason as `comment`.
+/// refused the capture certificate or a port that answered no TLS, kept as a CONNECT with status 0
+/// and the reason as `comment`.
 pub fn har_of(entries: &[Entry], session: &str) -> Value {
     json!({
         "log": {
@@ -1765,6 +1769,15 @@ impl Capture {
                 me.pass_through(upgraded, &upstream, &host, port).await;
                 return;
             }
+            // Before the phone's handshake is accepted: once it is, a browser that tried HTTPS
+            // on a port that only speaks plain HTTP has no TLS failure to fall back on.
+            let probing = Instant::now();
+            if let Some(reason) = me.answers_no_tls(&upstream, &host, port).await {
+                let entry = me.new_entry("CONNECT", &format!("https://{host}:{port}"), &host);
+                me.fail(entry, probing, "not_tls", reason);
+                // Dropped unanswered: the phone's TLS fails as it would without the capture.
+                return;
+            }
             let config = match me.ca.server_config(&host) {
                 Ok(c) => c,
                 Err(e) => return warn!(host, error = %e, "no capture certificate"),
@@ -1802,6 +1815,31 @@ impl Capture {
             }
         });
         Response::new(full(Bytes::new()))
+    }
+
+    /// Why `host:port` does not speak TLS, found by opening a verified TLS connection to it the
+    /// way `send_upstream` would and dropping it: the server answered something that is not TLS,
+    /// closed, or never finished the handshake. None when it did speak TLS, and when the question
+    /// cannot be put (the dial failed, the name is no host name): those stay with the requests,
+    /// which a mock may answer without the upstream. A certificate that did not verify is TLS
+    /// too, refused per request as before.
+    async fn answers_no_tls(&self, upstream: &Upstream, host: &str, port: u16) -> Option<String> {
+        let name = ServerName::try_from(host.to_string()).ok()?;
+        let (stream, _) = upstream.dial(host, port).await.ok()?;
+        let connector = TlsConnector::from(self.tls_client.clone());
+        match timeout(HANDSHAKE_TIMEOUT, connector.connect(name, stream)).await {
+            Ok(Ok(_)) => None,
+            Ok(Err(e)) if not_tls(&e) => Some(format!(
+                "the server on port {port} did not answer TLS ({e}); the phone's handshake was \
+                 refused so that it can use http:// instead"
+            )),
+            Ok(Err(_)) => None,
+            Err(_) => Some(format!(
+                "the server on port {port} did not finish a TLS handshake in {}s; the phone's \
+                 handshake was refused",
+                HANDSHAKE_TIMEOUT.as_secs()
+            )),
+        }
     }
 
     async fn pass_through<S>(&self, mut phone: S, upstream: &Upstream, host: &str, port: u16)
@@ -1842,6 +1880,21 @@ impl Capture {
             }
             Err(f) => self.fail(entry, started, f.kind, f.reason),
         }
+    }
+}
+
+/// A client handshake that failed because the far end does not speak TLS: bytes that are no TLS
+/// record (a plain HTTP server's `400`), or the stream ending under it (closed, reset, a tunnel
+/// gone), as the phone itself would have seen. An alert, a version the server refuses or a
+/// certificate that did not verify all came from TLS.
+fn not_tls(e: &std::io::Error) -> bool {
+    match e
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+    {
+        Some(rustls::Error::InvalidMessage(_)) => true,
+        Some(_) => false,
+        None => true,
     }
 }
 
@@ -2920,6 +2973,145 @@ mod proxy_tests {
         assert_eq!(
             capture.entries()[0].failure.as_ref().unwrap().kind,
             "refused_address"
+        );
+    }
+    /// A server that speaks only plain HTTP on its port, like a staging server at
+    /// `http://name:8098/`: a TLS ClientHello gets a `400` and a close, as most servers answer it.
+    async fn plain_only_upstream() -> u16 {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                tokio::spawn(async move {
+                    let mut first = [0u8; 1];
+                    if s.peek(&mut first).await.ok() != Some(1) {
+                        return;
+                    }
+                    if first[0] == 0x16 {
+                        let _ = s
+                            .write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
+                            .await;
+                        let _ = s.shutdown().await;
+                    } else {
+                        answer(s).await;
+                    }
+                });
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn refuses_the_phones_handshake_when_the_port_speaks_no_tls() {
+        let up = plain_only_upstream().await;
+        let (capture, port, pem) = proxy(true, None).await;
+        let phone = client(port, Some(&pem));
+        // HTTPS first, as Safari tries: the phone's own handshake fails, so it has a TLS failure
+        // to fall back on, rather than a decrypted 502.
+        let tried = phone.get(format!("https://localhost:{up}/")).send().await;
+        assert!(
+            tried.is_err(),
+            "the phone's handshake was refused: {tried:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let refused = &capture.entries()[0];
+        assert_eq!(refused.method, "CONNECT");
+        assert_eq!(refused.failure.as_ref().unwrap().kind, "not_tls");
+        assert!(!refused.passthrough);
+        // It is in the HAR, with the reason, so the host is not invisible.
+        let har = capture.har();
+        let first = &har["log"]["entries"][0];
+        assert_eq!(first["_failure"], "not_tls");
+        assert_eq!(first["response"]["status"], 0);
+        assert!(first["comment"]
+            .as_str()
+            .unwrap()
+            .contains("did not answer TLS"));
+
+        // The fallback over plain HTTP is captured as usual.
+        let fell_back = phone
+            .get(format!("http://localhost:{up}/page"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(fell_back.status(), 200);
+
+        // The host is not passed through from then on: the next CONNECT is asked again (a TLS
+        // port of the same name must still be decrypted).
+        assert!(phone
+            .get(format!("https://localhost:{up}/again"))
+            .send()
+            .await
+            .is_err());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let entries = capture.entries();
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|e| e.failure.as_ref().is_some_and(|f| f.kind == "not_tls"))
+                .count(),
+            2
+        );
+        assert!(entries.iter().all(|e| !e.passthrough));
+    }
+
+    #[tokio::test]
+    async fn refuses_the_phones_handshake_when_the_port_closes_on_a_client_hello() {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                let mut some = [0u8; 8];
+                let _ = s.read(&mut some).await;
+                drop(s);
+            }
+        });
+        let (capture, port, pem) = proxy(true, None).await;
+        assert!(client(port, Some(&pem))
+            .get(format!("https://localhost:{up}/"))
+            .send()
+            .await
+            .is_err());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            capture.entries()[0].failure.as_ref().unwrap().kind,
+            "not_tls"
+        );
+    }
+
+    #[tokio::test]
+    async fn still_decrypts_a_port_that_speaks_tls_after_asking_it() {
+        let (up, upstream_ca) = https_upstream().await;
+        let (capture, port, pem) = proxy(true, Some(upstream_ca)).await;
+        let res = client(port, Some(&pem))
+            .get(format!("https://localhost:{up}/secure"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 200);
+        assert_eq!(json_of(res).await["path"], "/secure");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let entries = capture.entries();
+        assert_eq!(entries.len(), 1, "only the decrypted request: {entries:?}");
+        assert_eq!(entries[0].url, format!("https://localhost:{up}/secure"));
+        assert!(entries[0].failure.is_none() && !entries[0].passthrough);
+    }
+
+    #[tokio::test]
+    async fn an_upstream_certificate_that_does_not_verify_is_still_refused_per_request() {
+        // A TLS server whose CA the capture does not trust: TLS all the same, so the phone's
+        // handshake is accepted and the request answered 502, as before.
+        let (up, _) = https_upstream().await;
+        let (capture, port, pem) = proxy(true, None).await;
+        let res = client(port, Some(&pem))
+            .get(format!("https://localhost:{up}/"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 502);
+        assert_eq!(
+            capture.entries()[0].failure.as_ref().unwrap().kind,
+            "upstream_tls"
         );
     }
 }
