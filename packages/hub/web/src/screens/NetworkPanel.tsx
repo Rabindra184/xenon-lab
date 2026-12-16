@@ -60,7 +60,7 @@ const codeTone = (r: HarRow): StateTone =>
   // A working pass-through tunnel is grey (content not seen), a refusal a warning.
   r.passthrough && !r.failure
     ? 'off'
-    : r.failure === 'not_decrypted'
+    : r.failure === 'not_decrypted' || r.failure === 'not_tls'
       ? 'warn'
       : r.status === 0 || r.status >= 500
         ? 'error'
@@ -671,9 +671,11 @@ const statusWord = (r: HarRow) =>
       : 'Passed through'
     : r.failure === 'not_decrypted'
       ? 'Not decrypted'
-      : r.status === 0
-        ? 'No response'
-        : r.status;
+      : r.failure === 'not_tls'
+        ? 'No TLS'
+        : r.status === 0
+          ? 'No response'
+          : r.status;
 
 /** The value the Node writes in place of a credential header (crates/xenon-node/src/capture.rs). */
 const REDACTED = '[redacted]';

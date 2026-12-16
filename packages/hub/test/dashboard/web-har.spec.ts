@@ -3,6 +3,7 @@ import {
   harFailed,
   harMatches,
   harNotDecrypted,
+  harNotTls,
   harRequestFailed,
   harRows,
   mergeHarRows,
@@ -85,6 +86,23 @@ describe('Network capture rows (har.ts)', () => {
     expect(rows.map(harFailed)).to.deep.equal([true, true]);
     expect(rows.map(harNotDecrypted)).to.deep.equal([true, false]);
     expect(rows.map(harRequestFailed)).to.deep.equal([false, true]);
+  });
+
+  it('does not count an HTTPS attempt on a plain-HTTP port as a failed request', () => {
+    const rows = harRows({
+      log: {
+        entries: [
+          entry({
+            request: { method: 'CONNECT', url: 'https://staging.example.test:8098/' },
+            response: { status: 0, content: {} },
+            _failure: 'not_tls',
+          }),
+        ],
+      },
+    });
+    expect(rows.map(harFailed)).to.deep.equal([true]);
+    expect(rows.map(harNotTls)).to.deep.equal([true]);
+    expect(rows.map(harRequestFailed)).to.deep.equal([false]);
   });
 
   it('counts no response and 4xx/5xx as failed, and matches every word of a query', () => {

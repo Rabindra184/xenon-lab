@@ -444,6 +444,53 @@ settings, and the Node then says so at a capturing session's start.
 - A phone whose user later removed or replaced the CA still answers `user_ca`, since the record
   cannot see the phone's store, until its record is replaced; the HAR shows `not_decrypted` entries.
 
+### Amendment 2026-12-15: a port that speaks no TLS
+
+**Seen on the lab iPhone.** Safari asked for `http://name:8098/` (a staging server that speaks
+only plain HTTP on that port) tries HTTPS first, with `CONNECT name:8098`. The capture accepted
+the phone's TLS with its own certificate before contacting the server; the upstream handshake
+then failed, and the phone got a `502` inside a TLS session that had worked. With no TLS failure
+of its own, Safari did not fall back to `http://` and the page failed. Without capture the phone's
+handshake reaches the server, fails, and Safari falls back. Nothing was in the HAR either: failed
+exchanges are left out of it, and `upstream_tls` was one.
+
+**Decision.**
+
+- Before the phone's handshake is accepted, `capture.rs` opens a TLS connection to the host, the
+  way a request would (through the same `Upstream`: a tunnel's host only through the tunnel, and
+  verified against the real certificate), and drops it.
+- When the server does not speak TLS (it answered bytes that are no TLS record, such as a
+  `400`, or the stream ended under the handshake: closed, reset, a tunnel gone), the phone's
+  connection is dropped unanswered, so its own handshake fails and a browser can fall back to `http://`.
+  Recorded as a `CONNECT` with `_failure: "not_tls"`, status `0` and the reason as `comment`; it
+  is kept in the HAR like `not_decrypted`.
+- A host a mock may answer (a `respondWith` rule whose URL names the host or matches its root)
+  is not probed: a mocked server is never contacted for it, and the mock answers even when that
+  server is down. A mock whose URL names no host (`*/v1/users*`) does not count.
+- The question has 5 s (dial and handshake together). No answer in that time is not a "no": the
+  phone's handshake is accepted and the requests report the slow server as before, so a slow
+  server never costs the phone its own TLS timeout.
+- A `host:port` that answered with TLS is remembered for the session and not asked again.
+- The host is not marked pass-through: that mark is per host, and the same name may speak TLS on
+  another port. Each `CONNECT` to a port that answered no TLS is asked again.
+- Everything else is as before: a server that speaks TLS is decrypted; a certificate that does
+  not verify, a TLS alert, a dial that fails or a name that is no host name leave the phone's
+  handshake accepted and each request answered `502` with the reason (a mock still answers
+  without the upstream).
+
+**Consequences.**
+
+- The first `CONNECT` to each `host:port` in a session costs one more upstream TCP and TLS
+  handshake (on Android too), and the phone waits up to 5 s for it before its own handshake.
+  Parallel first connections may each ask. The probe is not reused for a request, so
+  `send_upstream`, which the iPhone listener also calls, is unchanged.
+- Whether Safari falls back on a connection dropped mid-handshake has not been checked on a real
+  iPhone. If it does not, the fallback is to relay the phone's bytes raw to the server
+  (`pass_through`, for that connection only), which is what the phone sees without capture.
+- The dashboard's network panel shows a `not_tls` row as "No TLS", a warning like "Not
+  decrypted", with the reason beside it, and does not count it as a failed request: the page
+  itself loaded over `http://`.
+
 ## Consequences
 
 - The Node now dials targets for a phone. It does so only for a session that asked for capture
