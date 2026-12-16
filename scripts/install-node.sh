@@ -894,9 +894,43 @@ check_appium() {
     *) warn "Appium's UiAutomator2 driver is not installed; WebDriver sessions on Android phones need it: appium driver install uiautomator2" ;;
   esac
   case "$installed" in
-    *xcuitest*) ;;
+    *xcuitest*) check_xcuitest_version "$installed" ;;
     *) warn "Appium's XCUITest driver is not installed; WebDriver sessions on iPhones need it: appium driver install xcuitest" ;;
   esac
+}
+
+# XCUITest drivers 10.9.0 to 10.13.0 fail every browserName: Safari session on a real iPhone with
+# "WebDriverAgent is not initialized": 10.9.0 made the wda getter throw until its client exists,
+# and they read WebDriverAgent's port through it for Safari's first page before making the
+# client; 10.13.1 catches it. Earlier drivers (9.x on Appium 2 too) are fine. Only a warning:
+# other sessions work, and the fix is the driver's. All of 10.x needs Appium 3, so 10.43.1 (the
+# last 10.x) installs wherever the broken ones did; 13.x needs Appium 4.
+XCUITEST_BROKEN_FROM=10.9.0
+XCUITEST_FIXED_IN=10.13.1
+check_xcuitest_version() {
+  local version esc
+  esc="$(printf '\033')"
+  # A line reads "- xcuitest@10.9.0 [installed (npm)]", colored unless NO_COLOR is honoured.
+  version="$(printf '%s\n' "$1" | sed "s/${esc}\[[0-9;]*m//g" |
+    sed -n 's/.*xcuitest@\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -n 1)"
+  [ -n "$version" ] || return 0
+  if ! version_lt "$version" "$XCUITEST_BROKEN_FROM" && version_lt "$version" "$XCUITEST_FIXED_IN"; then
+    warn "Appium's XCUITest driver is $version; from $XCUITEST_BROKEN_FROM until $XCUITEST_FIXED_IN Safari sessions (browserName: Safari) on iPhones fail with \"WebDriverAgent is not initialized\": appium driver uninstall xcuitest, then appium driver install xcuitest@10.43.1"
+  fi
+}
+
+# version_lt A B: true when dotted version A is below B (numeric, three parts; a pre-release
+# suffix is ignored).
+version_lt() {
+  local a1 a2 a3 b1 b2 b3
+  IFS=. read -r a1 a2 a3 <<<"${1%%-*}"
+  IFS=. read -r b1 b2 b3 <<<"${2%%-*}"
+  a1=${a1:-0} a2=${a2:-0} a3=${a3:-0} b1=${b1:-0} b2=${b2:-0} b3=${b3:-0}
+  [ "$((10#$a1))" -lt "$((10#$b1))" ] && return 0
+  [ "$((10#$a1))" -gt "$((10#$b1))" ] && return 1
+  [ "$((10#$a2))" -lt "$((10#$b2))" ] && return 0
+  [ "$((10#$a2))" -gt "$((10#$b2))" ] && return 1
+  [ "$((10#$a3))" -lt "$((10#$b3))" ]
 }
 
 is_auto_login() {

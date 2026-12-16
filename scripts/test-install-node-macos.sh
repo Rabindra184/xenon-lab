@@ -145,6 +145,32 @@ grep -qx "XENON_APPIUM_ARGS='--use-plugins x'" "$config" || fail "upgrade did no
 [ "$(grep -c "^XENON_ANDROID_AGENT='$x/android-agent'\$" "$config")" = 1 ] || fail "upgrade lost or duplicated XENON_ANDROID_AGENT"
 pass "upgrade keeps the config, adds new settings, keeps the helper and the agent"
 
+# Appium's driver list, as a stand-in appium prints it (colored, as Appium 3 does even with
+# NO_COLOR): XCUITest drivers 10.9.0 to 10.13.0 fail every Safari session, so they are named.
+mkdir -p "$work/fakebin"
+fake_appium() {
+  cat >"$work/fakebin/appium" <<APPIUM
+#!/bin/sh
+printf '\033[32m✔\033[39m Listing installed drivers\n'
+printf -- '- \033[33muiautomator2\033[39m@\033[33m6.4.1\033[39m \033[32m[installed (npm)]\033[39m\n'
+printf -- '- \033[33mxcuitest\033[39m@\033[33m$1\033[39m \033[32m[installed (npm)]\033[39m\n'
+APPIUM
+  chmod 755 "$work/fakebin/appium"
+}
+appium_run() { PATH="$work/fakebin:$PATH" run --upgrade --binary "$work/build/xenon-node"; }
+for bad in 10.9.0 10.13.0; do
+  fake_appium "$bad"
+  out="$(appium_run)" || fail "upgrade with XCUITest driver $bad"
+  printf '%s\n' "$out" | grep -q "XCUITest driver is $bad; from 10.9.0 until 10.13.1 Safari sessions" ||
+    fail "no warning for XCUITest driver $bad"
+done
+for ok in 9.10.5 10.8.4 10.13.1 10.43.1 12.22.8; do
+  fake_appium "$ok"
+  out="$(appium_run)" || fail "upgrade with XCUITest driver $ok"
+  case "$out" in *"Safari sessions"*) fail "warned about XCUITest driver $ok" ;; esac
+done
+pass "warns about an XCUITest driver that fails Safari sessions, and only then"
+
 # An operator's own agent directory is a setting like any other: kept until they change it.
 run --upgrade --binary "$work/build/xenon-node" --env XENON_ANDROID_AGENT=/opt/own-agent >/dev/null || fail "upgrade with own agent"
 [ "$(grep -c '^XENON_ANDROID_AGENT=' "$config")" = 1 ] || fail "two XENON_ANDROID_AGENT lines"
