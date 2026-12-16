@@ -280,6 +280,9 @@ const NETWORK_TIMEOUT_MS = 60_000;
 /** Why a capture on an iPhone is refused before any device is leased. */
 const NO_IPHONE_CAPTURES =
   'No iPhone here is set up for network capture: run xenon-node ios-capture-setup --udid <udid> on its Node and follow the steps it prints (docs/adr/0034)';
+/** Why a tunnel on an iPhone is refused before any device is leased (docs/adr/0025). */
+const NO_IPHONE_TUNNELS =
+  'No iPhone here is set up for network tunnels: run xenon-node ios-capture-setup --udid <udid> on its Node (with XENON_IOS_CAPTURE_PRIVATE on) and follow the steps it prints (docs/adr/0025)';
 /**
  * The Node holds a simulator's `automation.start` until its grant has recorded the simulator's
  * baseline and settings, up to `SETTLE_WAIT` (160 s, `crates/xenon-node/src/hub.rs`), and only
@@ -674,6 +677,31 @@ export function networkRequestOf(caps: Record<string, unknown>): NetworkRequest 
     return 'xenon:networkProxy is false and xenon:networkPorts is empty: nothing to route';
   }
   return request;
+}
+
+/**
+ * Why an iOS session cannot have the tunnel it asks for, whatever the tunnel (docs/adr/0025), or
+ * null. An iPhone's tunnel is its capture port's proxy: there is no `adb reverse` for ports, and
+ * nothing to route without the proxy. Read before the shape check, so `xenon:networkProxy: false`
+ * alone is answered for iOS rather than as "nothing to route".
+ */
+export function iosTunnelRefusal(caps: Record<string, unknown>): string | null {
+  const tunnelId = caps['xenon:networkTunnel'];
+  if (tunnelId === undefined || tunnelId === null) return null;
+  const platform = String(caps.platformName ?? caps['appium:platformName'] ?? '').toLowerCase();
+  if (platform !== 'ios') return null;
+  const ports = caps['xenon:networkPorts'];
+  if (Array.isArray(ports) && ports.length > 0) {
+    return 'xenon:networkPorts is not available on iOS: the phone sends localhost directly, see docs/adr/0025';
+  }
+  if (caps['xenon:networkProxy'] === false) {
+    return "xenon:networkProxy cannot be false on iOS: an iPhone's tunnel is its proxy, see docs/adr/0025";
+  }
+  if (String(caps['xenon:deviceType'] ?? '').toLowerCase() === 'simulator') {
+    // No simulator lists network.tunnel: refused here rather than queued to time out.
+    return 'Network tunnels are not available on iOS simulators, only on iPhones set up for them (docs/adr/0025)';
+  }
+  return null;
 }
 
 const USE_REFUSALS: Record<UseRefusal, [number, string, (id: string) => string]> = {
@@ -1180,16 +1208,15 @@ export class AutomationService {
       // Refused here rather than queued to time out: an iPhone captures only once set up by
       // hand, so with none set up no wait can help. One set up but busy still queues.
       const platform = String(requested.platformName ?? requested['appium:platformName'] ?? '');
-      if (platform.toLowerCase() === 'ios' && !(await this.anyIphoneCaptures(principal.orgId))) {
+      if (
+        platform.toLowerCase() === 'ios' &&
+        !(await this.anyIphoneOffers(principal.orgId, CAPTURE_CAPABILITY))
+      ) {
         return webdriverError(400, 'invalid argument', NO_IPHONE_CAPTURES);
       }
-      const listed = requested['xenon:capabilities'];
-      const list = Array.isArray(listed)
-        ? listed
-        : typeof listed === 'string'
-          ? listed.split(',').map((c) => c.trim())
-          : [];
-      requested['xenon:capabilities'] = [...new Set([...list, CAPTURE_CAPABILITY])];
+      requested['xenon:capabilities'] = [
+        ...new Set([...capabilityList(requested['xenon:capabilities']), CAPTURE_CAPABILITY]),
+      ];
     }
     // Autowait (catalogue AUT-013), checked before any device is leased.
     const autowait = parseAutowait(requested['xenon:autowait']);
@@ -1208,6 +1235,8 @@ export class AutomationService {
       return webdriverError(400, 'invalid argument', 'This Hub keeps no performance thresholds');
     }
     // A tunnel is checked before any device is leased, so a refusal never holds one.
+    const iosTunnel = iosTunnelRefusal(requested);
+    if (iosTunnel) return webdriverError(400, 'invalid argument', iosTunnel);
     const network = networkRequestOf(requested);
     if (typeof network === 'string') return webdriverError(400, 'invalid argument', network);
     let tunnel: TunnelRecord | null = null;
@@ -1218,12 +1247,20 @@ export class AutomationService {
       if (!can(principal, 'network_tunnels:use')) {
         return webdriverError(403, 'session not created', 'Missing permission network_tunnels:use');
       }
-      if (String(requested.platformName ?? '').toLowerCase() === 'ios') {
-        return webdriverError(
-          400,
-          'invalid argument',
-          'Network tunnels are not available on iOS (docs/adr/0025-private-network-tunnels.md)',
-        );
+      const platform = String(requested.platformName ?? requested['appium:platformName'] ?? '');
+      if (platform.toLowerCase() === 'ios') {
+        // As for capture: with no iPhone set up no wait can help; one set up but busy queues.
+        if (!(await this.anyIphoneOffers(principal.orgId, NETWORK_TUNNEL_CAPABILITY))) {
+          return webdriverError(400, 'invalid argument', NO_IPHONE_TUNNELS);
+        }
+        // On an iPhone the tunnel is the device's own capability (Android's stays the Node's):
+        // an older Node never lists it on an iPhone, so its iPhones are never matched.
+        requested['xenon:capabilities'] = [
+          ...new Set([
+            ...capabilityList(requested['xenon:capabilities']),
+            NETWORK_TUNNEL_CAPABILITY,
+          ]),
+        ];
       }
       const use = await this.networkTunnels.authorizeUse(principal, network.tunnelId);
       if (!use.ok) {
@@ -1342,13 +1379,21 @@ export class AutomationService {
       // its client meanwhile.
       const still = await this.networkTunnels!.authorizeUse(principal, tunnel.id);
       if (still.ok) tunnel = still.tunnel;
+      const platform = (outcome.device.platform ?? '').toLowerCase();
       const why = !still.ok
         ? `the tunnel is no longer usable (${still.refusal})`
-        : (outcome.device.platform ?? '').toLowerCase() !== 'android'
-          ? 'network tunnels are served on Android devices only'
-          : !this.gateway.supports?.(outcome.device.nodeId, NETWORK_TUNNEL_CAPABILITY)
-            ? "the device's Node does not serve network tunnels"
-            : null;
+        : platform === 'ios'
+          ? !(await this.deviceOffers(outcome.device.id, NETWORK_TUNNEL_CAPABILITY))
+            ? 'the iPhone does not serve network tunnels'
+            : // A request naming no platform passed the iOS checks before the lease.
+              network.ports.length > 0 || !network.proxy
+              ? 'an iPhone takes no xenon:networkPorts and needs xenon:networkProxy (docs/adr/0025)'
+              : null
+          : platform !== 'android'
+            ? 'network tunnels are served on Android devices and set-up iPhones only'
+            : !this.gateway.supports?.(outcome.device.nodeId, NETWORK_TUNNEL_CAPABILITY)
+              ? "the device's Node does not serve network tunnels"
+              : null;
       if (why) {
         await this.networkTunnels!.refuseAfterAllocation(principal, tunnel.id, why, {
           sessionId: outcome.sessionId,
@@ -1803,6 +1848,7 @@ export class AutomationService {
         udid: outcome.device.udid,
         ports: network.ports.join(','),
         proxy: network.proxy,
+        platform: (outcome.device.platform ?? '').toLowerCase() === 'ios' ? 'ios' : 'android',
       });
     }
     await this.db.session
@@ -3812,16 +3858,26 @@ export class AutomationService {
     return answered.then((reply) => ({ reply, requestId: id }));
   }
 
-  /** Whether any iPhone of the organisation is offered for capture, in any state. */
-  private async anyIphoneCaptures(orgId: string): Promise<boolean> {
+  /**
+   * Whether any iPhone of the organisation lists the device capability (`network.capture`,
+   * `network.tunnel`: what a set-up iPhone offers), in any state.
+   */
+  private async anyIphoneOffers(orgId: string, capability: string): Promise<boolean> {
     // Whatever their state: a set-up iPhone that is leased, cleaning or offline is waited for.
     const rows: { reportedCapabilities: string | null }[] = await this.db.device.findMany({
       where: { organizationId: orgId, platform: { equals: 'ios', mode: 'insensitive' } },
       select: { reportedCapabilities: true },
     });
-    return rows.some((row) =>
-      parseCapabilities(row.reportedCapabilities)?.includes(CAPTURE_CAPABILITY),
-    );
+    return rows.some((row) => parseCapabilities(row.reportedCapabilities)?.includes(capability));
+  }
+
+  /** Whether the device lists the capability now. */
+  private async deviceOffers(deviceId: string, capability: string): Promise<boolean> {
+    const row = await this.db.device.findUnique({
+      where: { id: deviceId },
+      select: { reportedCapabilities: true },
+    });
+    return parseCapabilities(row?.reportedCapabilities ?? null)?.includes(capability) === true;
   }
 
   /**

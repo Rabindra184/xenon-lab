@@ -1226,14 +1226,20 @@ packetLossNotApplied? }`. Cleanup puts the network back at the end of the lease,
   `{ enabled }`; turning it on is `400` while capturing or tunnelling. Entering or leaving
   `Offline` while the session's airplane mode is on is `400` (turn airplane mode off first). Each change is a timeline note (`airplane mode`, `on`/`off`).
   Cleanup turns it back to its state at the grant, before Wi-Fi and data.
-- Private-network tunnel (ADR-0025): `xenon:networkTunnel: "<id>"` routes the Android phone's
-  HTTP(S) through the caller's tunnel as a system proxy; `xenon:networkPorts: [3000]` forwards the
+- Private-network tunnel (ADR-0025): `xenon:networkTunnel: "<id>"` routes the phone's HTTP(S)
+  through the caller's tunnel as a system proxy; `xenon:networkPorts: [3000]` forwards an Android
   phone's `localhost:3000` to the tester's (each must be an allowed `localhost:<port>`);
   `xenon:networkProxy: false` forwards ports only. Checked before a device is leased: unknown,
   another organisation's, closed or expired → `400 invalid argument`; someone else's (admins
-  included) or no `network_tunnels:use` → `403 session not created`; no client attached or
-  `platformName` iOS → `400`. A device or Node that cannot serve it ends the session with
-  `500 session not created`.
+  included) or no `network_tunnels:use` → `403 session not created`; no client attached → `400`.
+  With `platformName` iOS (a real iPhone set up with `xenon-node ios-capture-setup`, amendment
+  2026-12-15), also before a lease, each `400 invalid argument`: a non-empty `xenon:networkPorts`
+  ("xenon:networkPorts is not available on iOS: the phone sends localhost directly, see
+  docs/adr/0025"), `xenon:networkProxy: false`, a simulator, or no iPhone of the organisation
+  listing `network.tunnel` (the message names `xenon-node ios-capture-setup`). On an iPhone only
+  the allowed hosts go through the tunnel; other hosts go out through the lab's network as usual.
+  A device or Node that cannot serve it ends the session with `500 session not created`
+  (`network_tunnel_unsupported`; the device is not quarantined).
 
 ## Private-network tunnels — `/xenon/api/v1/network-tunnels` (Built, ADR-0025)
 

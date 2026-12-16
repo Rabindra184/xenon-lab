@@ -555,6 +555,82 @@ impl TunnelDialer {
     }
 }
 
+#[cfg(test)]
+impl TunnelDialer {
+    /// A dialer over a relay with no WebSocket behind it, for tests of what dials through it: the
+    /// returned end sees every OPEN and answers it.
+    pub(crate) fn fake(hosts: &[&str]) -> (TunnelDialer, FakeRelayEnd) {
+        let (out, out_rx) = mpsc::unbounded_channel();
+        let relay = Arc::new(Relay {
+            out,
+            slots: Mutex::new(HashMap::new()),
+            next: AtomicU32::new(1),
+            alive: AtomicBool::new(true),
+            hosts: hosts.iter().map(|h| HostRule::parse(h).unwrap()).collect(),
+        });
+        (TunnelDialer(relay.clone()), FakeRelayEnd { relay, out_rx })
+    }
+}
+
+/// The tester's side of a [`TunnelDialer::fake`].
+#[cfg(test)]
+pub(crate) struct FakeRelayEnd {
+    relay: Arc<Relay>,
+    out_rx: mpsc::UnboundedReceiver<WsMessage>,
+}
+
+#[cfg(test)]
+impl FakeRelayEnd {
+    /// The next OPEN the Node sent: its stream id and `host:port`.
+    pub(crate) async fn next_open(&mut self) -> (u32, String) {
+        loop {
+            let Some(WsMessage::Binary(data)) = self.out_rx.recv().await else {
+                panic!("the relay closed before an OPEN");
+            };
+            if let Some((FRAME_OPEN, id, payload)) = decode(&data) {
+                return (id, String::from_utf8_lossy(payload).into_owned());
+            }
+        }
+    }
+
+    pub(crate) fn accept(&self, id: u32) {
+        self.relay.on_frame(FRAME_OPENED, id, &[]);
+    }
+
+    pub(crate) fn refuse(&self, id: u32, reason: &str) {
+        self.relay.on_frame(FRAME_CLOSE, id, reason.as_bytes());
+    }
+
+    /// The next bytes the phone sent on stream `id`.
+    pub(crate) async fn next_data(&mut self, id: u32) -> Vec<u8> {
+        loop {
+            let Some(WsMessage::Binary(data)) = self.out_rx.recv().await else {
+                panic!("the relay closed before DATA");
+            };
+            if let Some((FRAME_DATA, stream, payload)) = decode(&data) {
+                if stream == id {
+                    return payload.to_vec();
+                }
+            }
+        }
+    }
+
+    /// Bytes from the tunnel's far end to the phone; empty says the far end sends no more.
+    pub(crate) fn send(&self, id: u32, bytes: &[u8]) {
+        self.relay.on_frame(FRAME_DATA, id, bytes);
+    }
+
+    /// The tunnel's channel went: every stream ends and every later OPEN is refused.
+    pub(crate) fn close(&self) {
+        self.relay.shut();
+    }
+
+    /// Whether the Node has sent nothing (no OPEN) since the last read.
+    pub(crate) fn saw_nothing(&mut self) -> bool {
+        self.out_rx.try_recv().is_err()
+    }
+}
+
 /// What serves the phone's proxy port when a session captures its traffic: given the bound
 /// listener, and the tunnel's dialer when the session has a tunnel.
 pub type ProxyServer =
@@ -748,10 +824,76 @@ pub struct Network {
     user_ca_path: Option<PathBuf>,
 }
 
+/// A session's relay over its network channel to the Hub, with nothing on a phone: an Android
+/// session's [`Network`] points the phone at it over adb, an iPhone's own proxy port dials
+/// through it ([`TunnelRelay::dialer`]). Dropped, it ends the channel and every stream.
+pub struct TunnelRelay {
+    relay: Arc<Relay>,
+    /// Relays frames until the channel ends; None for a capture with no tunnel.
+    channel: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl TunnelRelay {
+    /// Relay the tunnel to `hosts` over `socket`.
+    pub fn start(hosts: Vec<HostRule>, socket: HubSocket) -> TunnelRelay {
+        let (out, out_rx) = mpsc::unbounded_channel();
+        let relay = Arc::new(Relay {
+            out,
+            slots: Mutex::new(HashMap::new()),
+            next: AtomicU32::new(1),
+            alive: AtomicBool::new(true),
+            hosts,
+        });
+        let channel = tokio::spawn(run_channel(relay.clone(), socket, out_rx));
+        TunnelRelay {
+            relay,
+            channel: Some(channel),
+        }
+    }
+
+    /// A relay that refuses every stream: a capture with no tunnel.
+    fn closed() -> TunnelRelay {
+        let (out, _unused) = mpsc::unbounded_channel();
+        TunnelRelay {
+            relay: Arc::new(Relay {
+                out,
+                slots: Mutex::new(HashMap::new()),
+                next: AtomicU32::new(1),
+                alive: AtomicBool::new(false),
+                hosts: Vec::new(),
+            }),
+            channel: None,
+        }
+    }
+
+    /// Opens streams to the tunnel's hosts on this relay.
+    pub fn dialer(&self) -> TunnelDialer {
+        TunnelDialer(self.relay.clone())
+    }
+
+    /// End the channel and every stream on it, and wait for the channel to close.
+    pub async fn stop(mut self) {
+        if let Some(channel) = self.channel.take() {
+            channel.abort();
+            let _ = channel.await;
+        }
+        self.relay.shut();
+    }
+}
+
+impl Drop for TunnelRelay {
+    fn drop(&mut self) {
+        if let Some(channel) = self.channel.take() {
+            channel.abort();
+        }
+        self.relay.shut();
+    }
+}
+
 /// One session's tunnel: its listeners and relay, ended by [`NetSession::stop`].
 pub struct NetSession {
     tasks: JoinSet<()>,
-    relay: Arc<Relay>,
+    relay: Option<TunnelRelay>,
     network: Arc<Network>,
     serial: String,
 }
@@ -761,7 +903,9 @@ impl NetSession {
     pub async fn stop(mut self) {
         self.tasks.abort_all();
         while self.tasks.join_next().await.is_some() {}
-        self.relay.shut();
+        if let Some(relay) = self.relay.take() {
+            relay.stop().await;
+        }
         if let Err(e) = self.network.restore_device(&self.serial).await {
             warn!(device = self.serial, error = %e, "could not put the phone's network back; will retry");
         }
@@ -1079,23 +1223,14 @@ impl Network {
         socket: HubSocket,
         capture: Option<ProxyServer>,
     ) -> Result<NetSession> {
-        let (out, out_rx) = mpsc::unbounded_channel();
-        let relay = Arc::new(Relay {
-            out,
-            slots: Mutex::new(HashMap::new()),
-            next: AtomicU32::new(1),
-            alive: AtomicBool::new(true),
-            hosts: request.hosts.clone(),
-        });
+        let tunnel = TunnelRelay::start(request.hosts.clone(), socket);
+        let relay = tunnel.relay.clone();
         let mut session = NetSession {
             tasks: JoinSet::new(),
-            relay: relay.clone(),
+            relay: Some(tunnel),
             network: self.clone(),
             serial: serial.to_string(),
         };
-        session
-            .tasks
-            .spawn(run_channel(relay.clone(), socket, out_rx));
         match self
             .point_phone(serial, &request, &relay, &mut session.tasks, capture)
             .await
@@ -1123,17 +1258,9 @@ impl Network {
         serial: &str,
         capture: ProxyServer,
     ) -> Result<NetSession> {
-        let (out, _unused) = mpsc::unbounded_channel();
-        let relay = Arc::new(Relay {
-            out,
-            slots: Mutex::new(HashMap::new()),
-            next: AtomicU32::new(1),
-            alive: AtomicBool::new(false),
-            hosts: Vec::new(),
-        });
         let mut session = NetSession {
             tasks: JoinSet::new(),
-            relay,
+            relay: Some(TunnelRelay::closed()),
             network: self.clone(),
             serial: serial.to_string(),
         };

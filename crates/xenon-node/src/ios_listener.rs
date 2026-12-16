@@ -5,10 +5,13 @@
 //! recorded or logged, not even where it goes, since the phone is someone's between sessions.
 //! While a session captures it, every connection is that session's [`Capture`]'s: attaching ends
 //! the phone's idle connections, so apps already running reconnect through the capture, and
-//! detaching closes the capture, ending everything it still serves.
+//! detaching closes the capture, ending everything it still serves. A session's private-network
+//! tunnel holds the phone the same way: its hosts go through the tunnel and are never dialled
+//! from the Node, and every other host is served as idle until the session lets the phone go.
 
 use crate::capture::{send_upstream, spawn_until, Capture, OwnGuard, Upstream};
 use crate::ios_proxy::{IosProxyConfig, Registry};
+use crate::net_tunnel::TunnelDialer;
 use anyhow::{bail, Context, Result};
 use bytes::Bytes;
 use http::{header, HeaderValue, Method, Request, Response, StatusCode};
@@ -66,40 +69,53 @@ struct Phone {
 
 struct PhoneState {
     udid: String,
-    /// Read and changed under one lock, so a connection is either idle under the token that
-    /// `attach` cancels, or the capture's.
+    /// Read and changed under one lock, so a connection is either idle under the token that a
+    /// hold cancels, the capture's, or (a tunnel without a capture) the tunnel's or served as
+    /// idle under `held`, which the hold's end cancels.
     route: Mutex<Route>,
     seen: AtomicU64,
     /// Idle connections open now, against `IdleLimits::max_connections`.
     idle_open: AtomicUsize,
 }
 
+/// The phone is held by a session while `capture` or `tunnel` is set.
 struct Route {
     capture: Option<Arc<Capture>>,
-    /// Ends the phone's idle connections when a capture attaches; replaced each time.
+    tunnel: Option<TunnelDialer>,
+    /// Ends the phone's idle connections when a session holds the phone; replaced each time.
     idle: CancellationToken,
+    /// Ends the connections a tunnel-only session serves as idle when it lets the phone go: they
+    /// may be the tunnel's, and a capture's end does not reach them. Replaced each time.
+    held: CancellationToken,
+    /// Which hold set `capture` and `tunnel`, so a late guard never clears a later session's.
+    hold: u64,
 }
 
-/// A session's capture on a phone. Dropping it closes the capture (everything it still serves
-/// ends) and the phone's connections go back to idle.
+/// A session's hold on a phone. Dropping it closes the capture (everything it still serves
+/// ends), ends what the session's tunnel carries, and the phone's connections go back to idle.
 pub struct AttachGuard {
     state: Arc<PhoneState>,
-    capture: Arc<Capture>,
+    capture: Option<Arc<Capture>>,
+    hold: u64,
 }
 
 impl Drop for AttachGuard {
     fn drop(&mut self) {
         let mut route = self.state.route.lock().unwrap();
-        if route
-            .capture
-            .as_ref()
-            .is_some_and(|c| Arc::ptr_eq(c, &self.capture))
-        {
+        if route.hold == self.hold {
             route.capture = None;
+            route.tunnel = None;
+            std::mem::replace(&mut route.held, CancellationToken::new()).cancel();
         }
-        self.capture.close();
+        drop(route);
+        if let Some(capture) = &self.capture {
+            capture.close();
+        }
     }
 }
+
+/// Hold ids, never reused in this process.
+static NEXT_HOLD: AtomicU64 = AtomicU64::new(1);
 
 impl PhoneProxies {
     /// Bind every phone on record. A port that cannot be bound is logged and skipped, so one
@@ -176,7 +192,10 @@ impl PhoneProxies {
                 udid: udid.to_string(),
                 route: Mutex::new(Route {
                     capture: None,
+                    tunnel: None,
                     idle: CancellationToken::new(),
+                    held: CancellationToken::new(),
+                    hold: 0,
                 }),
                 seen: AtomicU64::new(0),
                 idle_open: AtomicUsize::new(0),
@@ -195,24 +214,53 @@ impl PhoneProxies {
     }
 
     /// Hand the phone's connections to `capture` until the guard drops. The phone's idle
-    /// connections are ended, so what it opens next goes through the capture.
+    /// connections are ended, so what it opens next goes through the capture. Sessions go
+    /// through `hold`.
+    #[cfg(test)]
     pub fn attach(&self, udid: &str, capture: Arc<Capture>) -> Result<AttachGuard> {
-        if capture.is_closed() {
+        self.attach_route(udid, Some(capture), None)
+    }
+
+    /// Hand the phone's connections to a session's capture, its tunnel, or both, until the guard
+    /// drops. Either way the phone's idle connections are ended, so what it opens next is the
+    /// session's.
+    fn attach_route(
+        &self,
+        udid: &str,
+        capture: Option<Arc<Capture>>,
+        tunnel: Option<TunnelDialer>,
+    ) -> Result<AttachGuard> {
+        if capture.is_none() && tunnel.is_none() {
+            bail!("a hold needs a capture or a tunnel");
+        }
+        if capture.as_ref().is_some_and(|c| c.is_closed()) {
             bail!("the capture has ended");
         }
         let state = match self.phones.lock().unwrap().get(udid) {
             Some(phone) => phone.state.clone(),
             None => bail!("no proxy port is served for this phone"),
         };
+        let hold = NEXT_HOLD.fetch_add(1, Ordering::SeqCst);
         let mut route = state.route.lock().unwrap();
-        if route.capture.is_some() {
-            bail!("the phone is already captured by another session");
+        if route.capture.is_some() || route.tunnel.is_some() {
+            bail!("the phone is already held by another session");
         }
-        route.capture = Some(capture.clone());
-        let idle = std::mem::replace(&mut route.idle, CancellationToken::new());
-        idle.cancel();
+        route.capture = capture.clone();
+        route.tunnel = tunnel;
+        route.hold = hold;
+        std::mem::replace(&mut route.idle, CancellationToken::new()).cancel();
         drop(route);
-        Ok(AttachGuard { state, capture })
+        Ok(AttachGuard {
+            state,
+            capture,
+            hold,
+        })
+    }
+
+    /// Whether the phones' PAC files send private names and addresses through their ports
+    /// (`XENON_IOS_CAPTURE_PRIVATE`): a tunnel's staging hosts reach the Node only then.
+    pub fn routes_private(&self) -> bool {
+        self.config.allow_private
     }
 
     /// Connections admitted on the phone's port (from its PAC fetcher, inside `allow`).
@@ -248,6 +296,7 @@ pub fn serve(
         );
     }
     let registry = Arc::new(Mutex::new(registry));
+    let allow_private = config.allow_private;
     let config = Arc::new(config);
     let proxies = PhoneProxies::start(config.clone(), registry.clone());
     let offer = Arc::new(Offer {
@@ -262,6 +311,8 @@ pub fn serve(
         Arc::new(move || offer.refresh())
     };
     let pac = crate::ios_proxy::serve_pac(config, registry.clone(), proxy_host, refresh)?;
+    // Before any phone is offered, so a phone is never offered a tunnel its PAC cannot carry.
+    crate::ios_proxy::note_private(allow_private);
     offer.refresh();
     Ok(Served {
         proxies,
@@ -381,24 +432,36 @@ impl Offer {
 /// drop. Bounded, since a session's end (and the cleanup after it) waits on this.
 const SETTLE: Duration = Duration::from_millis(200);
 
-/// A session's capture of one phone, from before Appium starts to the session's end. Dropped
-/// without `finish` (a failed start), it still lets the phone go.
-pub struct PhoneCapture {
+/// A session's hold on one phone (its capture, its tunnel, or both), from before Appium starts
+/// to the session's end. Dropped without `finish` (a failed start), it still lets the phone go.
+pub struct PhoneHold {
     guard: AttachGuard,
     proxies: Arc<PhoneProxies>,
     udid: String,
-    /// The phone's admitted connections when the capture attached.
+    /// The phone's admitted connections when the session took the phone.
     seen_before: u64,
 }
 
 impl PhoneProxies {
-    /// Attach `capture` to the phone for a session (binding its port if need be).
-    pub fn capture(self: &Arc<Self>, udid: &str, capture: Arc<Capture>) -> Result<PhoneCapture> {
+    /// Hold the phone for a session (binding its port if need be): with a capture, every
+    /// connection is the capture's, the tunnel's hosts dialled through the tunnel; with a tunnel
+    /// alone, the tunnel's hosts go through it and every other host is passed as idle.
+    pub fn hold(
+        self: &Arc<Self>,
+        udid: &str,
+        capture: Option<Arc<Capture>>,
+        tunnel: Option<TunnelDialer>,
+    ) -> Result<PhoneHold> {
+        if capture.is_none() && tunnel.is_none() {
+            bail!("a hold needs a capture or a tunnel");
+        }
         self.ensure(udid)?;
         let seen_before = self.connections_seen(udid);
-        let guard = self.attach(udid, capture.clone())?;
-        capture.note_opened_before();
-        Ok(PhoneCapture {
+        let guard = self.attach_route(udid, capture.clone(), tunnel)?;
+        if let Some(capture) = &capture {
+            capture.note_opened_before();
+        }
+        Ok(PhoneHold {
             guard,
             proxies: self.clone(),
             udid: udid.to_string(),
@@ -407,16 +470,19 @@ impl PhoneProxies {
     }
 }
 
-impl PhoneCapture {
-    /// End the session's capture: the phone goes back to idle and the HAR is ready to read.
+impl PhoneHold {
+    /// End the session's hold: the phone goes back to idle and the HAR (if any) is ready to read.
     pub async fn finish(self) {
-        // Counted while still attached: a connection after the detach is idle, not the session's.
+        // Counted while still held: a connection after the detach is idle, not the session's.
         let seen = self.proxies.connections_seen(&self.udid);
         let capture = self.guard.capture.clone();
         drop(self.guard);
-        tokio::time::sleep(SETTLE).await;
-        if seen == self.seen_before {
-            capture.warn_no_traffic();
+        // Only a capture has a HAR to settle and to warn in.
+        if let Some(capture) = capture {
+            tokio::time::sleep(SETTLE).await;
+            if seen == self.seen_before {
+                capture.warn_no_traffic();
+            }
         }
     }
 }
@@ -453,19 +519,30 @@ async fn accept(
         }
         state.seen.fetch_add(1, Ordering::SeqCst);
         note_use(&state.udid, &registry);
-        let (capture, idle_token) = {
+        let (capture, tunnel, idle_token, held_token) = {
             let route = state.route.lock().unwrap();
-            (route.capture.clone(), route.idle.clone())
+            (
+                route.capture.clone(),
+                route.tunnel.clone(),
+                route.idle.clone(),
+                route.held.clone(),
+            )
         };
-        let upstream = upstream.clone();
+        // The tunnel's hosts through it, never dialled from here; every other host as before.
+        let (upstream, ends) = match tunnel {
+            Some(tunnel) => (Upstream::split(tunnel, upstream.clone()), held_token),
+            None => (upstream.clone(), idle_token),
+        };
         match capture {
             // Closed just after it was read: `serve_one` ends at once, and the phone retries.
             Some(capture) => {
                 tokio::spawn(capture.serve_one(stream, upstream));
             }
+            // Idle, or a tunnel alone: what is not the tunnel's is served exactly as idle, its
+            // limits included, and ends when the session lets the phone go.
             None => match IdleSlot::take(&state, limits.max_connections) {
                 Some(slot) => {
-                    tokio::spawn(idle(stream, upstream, idle_token, slot, limits.timeout));
+                    tokio::spawn(idle(stream, upstream, ends, slot, limits.timeout));
                 }
                 // Answered, not reset: the connection was made, so the PAC's `DIRECT` does not
                 // apply, and a 503 tells the app why its request failed.
@@ -791,6 +868,7 @@ mod tests {
     use super::*;
     use crate::capture::{client_config, Capture, CaptureCa, CaptureConfig, OwnGuard};
     use crate::ios_proxy::{IosProxyConfig, Registry};
+    use crate::net_tunnel::{FakeRelayEnd, TunnelDialer};
     use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
     use std::net::IpAddr;
@@ -1100,8 +1178,8 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn idle_logs_no_host() {
+    /// Everything logged on this thread until the returned guards drop.
+    fn record_logs() -> (Logs, (tracing::Dispatch, tracing::subscriber::DefaultGuard)) {
         let logs = Logs::default();
         let writer = logs.clone();
         let subscriber = tracing_subscriber::fmt()
@@ -1113,9 +1191,15 @@ mod tests {
         // With one dispatcher registered, tracing-core asks only the registering thread's
         // default whether a new callsite is interesting: another test's thread meeting one of
         // these first would cache it as never. A second live dispatcher makes it ask them all.
-        let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
-        let _logging = tracing::subscriber::set_default(subscriber);
+        let second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        let logging = tracing::subscriber::set_default(subscriber);
         tracing::callsite::rebuild_interest_cache();
+        (logs, (second, logging))
+    }
+
+    #[tokio::test]
+    async fn idle_logs_no_host() {
+        let (logs, _logging) = record_logs();
 
         let (http_up, _) = http_upstream().await;
         let (tls_up, _, _) = tls_echo_upstream().await;
@@ -1467,7 +1551,7 @@ mod tests {
         let (head, _) = ask(port, &get_head(&format!("http://localhost:{up}/before"))).await;
         assert!(head.starts_with("HTTP/1.1 200"), "{head}");
         let capture = capture().await;
-        let run = proxies.capture(UDID, capture.clone()).unwrap();
+        let run = proxies.hold(UDID, Some(capture.clone()), None).unwrap();
         let url = format!("http://localhost:{up}/during");
         let (head, _) = ask(port, &get_head(&url)).await;
         assert!(head.starts_with("HTTP/1.1 200"), "{head}");
@@ -1493,7 +1577,7 @@ mod tests {
         assert!(head.starts_with("HTTP/1.1 200"), "{head}");
         let capture = capture().await;
         proxies
-            .capture(UDID, capture.clone())
+            .hold(UDID, Some(capture.clone()), None)
             .unwrap()
             .finish()
             .await;
@@ -1507,8 +1591,287 @@ mod tests {
         );
     }
 
+    /// Asks the proxy `head` while the tunnel's far end accepts the one OPEN it should see.
+    /// Returns the proxy's answer and the target the OPEN named.
+    async fn ask_through(
+        proxy: u16,
+        head: &str,
+        relay: &mut FakeRelayEnd,
+    ) -> ((String, TcpStream), String) {
+        let far_end = async {
+            let (id, target) = tokio::time::timeout(Duration::from_secs(10), relay.next_open())
+                .await
+                .expect("an OPEN through the tunnel");
+            relay.accept(id);
+            target
+        };
+        tokio::join!(ask(proxy, head), far_end)
+    }
+
+    #[tokio::test]
+    async fn a_held_tunnel_relays_allowed_connects_and_never_dials_them_direct() {
+        // The tunnel's host is also reachable direct: only a direct dial would reach `dials`.
+        let (up, dials) = http_upstream().await;
+        let (registry, port, _dir) = registry(Some(LOOPBACK));
+        let proxies = unguarded(config("127.0.0.0/8"), registry);
+        let allowed = format!("localhost:{up}");
+        let (tunnel, mut relay) = TunnelDialer::fake(&[allowed.as_str()]);
+        let _held = proxies.hold(UDID, None, Some(tunnel)).unwrap();
+        let ((head, _), target) = ask_through(port, &connect_head(&allowed), &mut relay).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        assert_eq!(target, allowed);
+        assert_eq!(
+            dials.count(),
+            0,
+            "an allowed host was dialled from the Node"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_held_tunnel_passes_other_hosts_as_idle_and_logs_nothing() {
+        let (logs, _logging) = record_logs();
+        let (http_up, http_dials) = http_upstream().await;
+        let (tls_up, _, tls_dials) = tls_echo_upstream().await;
+        let closed = free_port();
+        let (registry, port, _dir) = registry(Some(LOOPBACK));
+        let proxies = unguarded(config("127.0.0.0/8"), registry);
+        let (tunnel, mut relay) = TunnelDialer::fake(&["staging.internal:443"]);
+        let _held = proxies.hold(UDID, None, Some(tunnel)).unwrap();
+        let (head, _) = ask(port, &connect_head(&format!("localhost:{tls_up}"))).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        let (head, _) = ask(
+            port,
+            &get_head(&format!("http://localhost:{http_up}/zq-secret-path")),
+        )
+        .await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        let (head, _) = ask(port, &connect_head(&format!("localhost:{closed}"))).await;
+        assert!(head.starts_with("HTTP/1.1 502"), "{head}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(tls_dials.count(), 1);
+        assert_eq!(http_dials.count(), 1);
+        assert!(relay.saw_nothing(), "the tunnel was asked for another host");
+
+        let text = String::from_utf8_lossy(&logs.0.lock().unwrap()).to_string();
+        assert!(
+            !text.is_empty(),
+            "the subscriber saw no event: the test proves nothing"
+        );
+        for secret in [
+            "localhost".to_string(),
+            "zq-secret-path".to_string(),
+            http_up.to_string(),
+            tls_up.to_string(),
+            closed.to_string(),
+        ] {
+            assert!(!text.contains(&secret), "{secret} logged:\n{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_closed_relay_answers_502_and_never_dials_direct() {
+        let (up, dials) = http_upstream().await;
+        let (registry, port, _dir) = registry(Some(LOOPBACK));
+        let proxies = unguarded(config("127.0.0.0/8"), registry);
+        let allowed = format!("localhost:{up}");
+        let (tunnel, relay) = TunnelDialer::fake(&[allowed.as_str()]);
+        relay.close();
+        let held = proxies.hold(UDID, None, Some(tunnel.clone())).unwrap();
+        let (head, _) = ask(port, &connect_head(&allowed)).await;
+        assert!(head.starts_with("HTTP/1.1 502"), "{head}");
+        let (head, _) = ask(port, &get_head(&format!("http://{allowed}/"))).await;
+        assert!(head.starts_with("HTTP/1.1 502"), "{head}");
+        held.finish().await;
+
+        // With a capture as well: the same refusal, recorded as the tunnel's.
+        let capture = capture().await;
+        let held = proxies
+            .hold(UDID, Some(capture.clone()), Some(tunnel))
+            .unwrap();
+        let (head, _) = ask(port, &get_head(&format!("http://{allowed}/"))).await;
+        assert!(head.starts_with("HTTP/1.1 502"), "{head}");
+        held.finish().await;
+        assert_eq!(
+            capture.entries()[0].failure.as_ref().map(|f| f.kind),
+            Some("tunnel")
+        );
+        assert_eq!(
+            dials.count(),
+            0,
+            "an allowed host was dialled from the Node"
+        );
+    }
+
+    #[tokio::test]
+    async fn hold_ends_the_phones_idle_connections() {
+        let up = keepalive_upstream().await;
+        let (registry, port, _dir) = registry(Some(LOOPBACK));
+        let proxies = unguarded(config("127.0.0.0/8"), registry);
+        let mut kept = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        kept.write_all(keepalive_get(&format!("http://localhost:{up}/idle")).as_bytes())
+            .await
+            .unwrap();
+        assert!(read_answer(&mut kept).await.contains("{\"n\":1}"));
+        let (head, mut tunnel) = ask(port, &connect_head(&format!("localhost:{up}"))).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+
+        let (dialer, mut relay) = TunnelDialer::fake(&["staging.internal:443"]);
+        let _held = proxies.hold(UDID, None, Some(dialer)).unwrap();
+        assert_closed(&mut kept, "the idle keep-alive connection").await;
+        assert_closed(&mut tunnel, "the idle tunnel").await;
+        // A host not in the tunnel is still reached, as idle.
+        let (head, _) = ask(port, &get_head(&format!("http://localhost:{up}/again"))).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        assert!(relay.saw_nothing());
+    }
+
+    #[tokio::test]
+    async fn detach_ends_tunnel_connections_and_the_next_is_idle() {
+        let up = keepalive_upstream().await;
+        let (registry, port, _dir) = registry(Some(LOOPBACK));
+        let proxies = unguarded(config("127.0.0.0/8"), registry);
+        let allowed = format!("localhost:{up}");
+        let (dialer, mut relay) = TunnelDialer::fake(&[allowed.as_str()]);
+        let held = proxies.hold(UDID, None, Some(dialer)).unwrap();
+        // One connection through the tunnel, one to a host outside it.
+        let ((head, mut tunnelled), _) =
+            ask_through(port, &connect_head(&allowed), &mut relay).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        let other = keepalive_upstream().await;
+        let mut kept = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        kept.write_all(keepalive_get(&format!("http://127.0.0.1:{other}/kept")).as_bytes())
+            .await
+            .unwrap();
+        assert!(read_answer(&mut kept).await.contains("{\"n\":1}"));
+
+        held.finish().await;
+        assert_closed(&mut tunnelled, "the tunnelled connection").await;
+        assert_closed(&mut kept, "the session's other connection").await;
+        // Detached: the tunnel's host is the phone's own again, dialled direct as idle.
+        let (head, mut direct) = ask(port, &connect_head(&allowed)).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        direct
+            .write_all(keepalive_get("/through").as_bytes())
+            .await
+            .unwrap();
+        assert!(read_answer(&mut direct).await.contains("{\"n\":1}"));
+    }
+
+    #[tokio::test]
+    async fn tunnel_and_capture_record_allowed_hosts_through_the_tunnel() {
+        let (up, dials) = http_upstream().await;
+        let (registry, port, _dir) = registry(Some(LOOPBACK));
+        let proxies = unguarded(config("127.0.0.0/8"), registry);
+        let (dialer, mut relay) = TunnelDialer::fake(&["staging.internal:80"]);
+        let capture = capture().await;
+        let held = proxies
+            .hold(UDID, Some(capture.clone()), Some(dialer))
+            .unwrap();
+        let far_end = async {
+            let (id, target) = tokio::time::timeout(Duration::from_secs(10), relay.next_open())
+                .await
+                .expect("an OPEN through the tunnel");
+            relay.accept(id);
+            // Answered once asked: an answer before the request is one the client never wanted.
+            let request = relay.next_data(id).await;
+            assert!(request.starts_with(b"GET /private "), "{request:?}");
+            let body = "{\"from\":\"tunnel\"}";
+            relay.send(
+                id,
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+            relay.send(id, &[]);
+            target
+        };
+        let tunnelled = "http://staging.internal/private";
+        let head = get_head(tunnelled);
+        let ((answer, _), target) = tokio::join!(ask(port, &head), far_end);
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        assert!(answer.contains("{\"from\":\"tunnel\"}"), "{answer}");
+        assert_eq!(target, "staging.internal:80");
+        let direct = format!("http://localhost:{up}/public");
+        let (answer, _) = ask(port, &get_head(&direct)).await;
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        assert_eq!(dials.count(), 1);
+        held.finish().await;
+
+        let har = capture.har();
+        let entries = har["log"]["entries"].as_array().unwrap();
+        let timings = |url: &str| {
+            entries
+                .iter()
+                .find(|e| e["request"]["url"] == url)
+                .unwrap_or_else(|| panic!("{url} not recorded: {har}"))["timings"]
+                .clone()
+        };
+        // No name lookup here for the tunnel's host: its far end looks it up.
+        assert_eq!(timings(tunnelled)["dns"], -1);
+        assert!(timings(&direct)["dns"].as_f64().unwrap() >= 0.0);
+    }
+
+    /// A session with both a capture and a tunnel: a connection the capture passes through to
+    /// the tunnel (a host it does not record) is the session's, and ends with it.
+    #[tokio::test]
+    async fn finish_closes_a_tunnelled_connect_of_a_capture_and_tunnel_session() {
+        let (registry, port, _dir) = registry(Some(LOOPBACK));
+        let proxies = unguarded(config("127.0.0.0/8"), registry);
+        let (dialer, mut relay) = TunnelDialer::fake(&["staging.internal:443"]);
+        let dir = tempfile::tempdir().unwrap();
+        let ca = CaptureCa::load_or_create(&dir.path().join("node.json")).unwrap();
+        let config = CaptureConfig {
+            capture_bodies: false,
+            body_limit: 4096,
+            buffer: 100,
+            include: vec![],
+            exclude: vec!["staging.internal".into()],
+            mocks: vec![],
+            allow_private: true,
+            user_ca: false,
+        };
+        let capture = Capture::new("s1", config, ca, client_config(&[]).unwrap()).unwrap();
+        let held = proxies.hold(UDID, Some(capture), Some(dialer)).unwrap();
+        let ((head, mut tunnelled), target) =
+            ask_through(port, &connect_head("staging.internal:443"), &mut relay).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        assert_eq!(target, "staging.internal:443");
+        held.finish().await;
+        assert_closed(&mut tunnelled, "the tunnelled CONNECT").await;
+    }
+
+    #[tokio::test]
+    async fn a_second_hold_is_refused() {
+        let (registry, _port, _dir) = registry(Some(LOOPBACK));
+        let proxies = unguarded(config("127.0.0.0/8"), registry);
+        assert!(proxies.hold(UDID, None, None).is_err(), "a hold of nothing");
+        let (dialer, _relay) = TunnelDialer::fake(&["staging.internal:443"]);
+        let held = proxies.hold(UDID, None, Some(dialer.clone())).unwrap();
+        let refused = proxies
+            .hold(UDID, Some(capture().await), None)
+            .err()
+            .expect("a second hold");
+        assert!(
+            refused
+                .to_string()
+                .contains("already held by another session"),
+            "{refused}"
+        );
+        assert!(proxies.hold(UDID, None, Some(dialer.clone())).is_err());
+        held.finish().await;
+        // Let go: the next session holds the phone.
+        proxies
+            .hold(UDID, Some(capture().await), Some(dialer))
+            .unwrap()
+            .finish()
+            .await;
+    }
+
     #[tokio::test]
     async fn serving_forgets_phones_gone_a_month_and_binds_the_rest() {
+        let _flag = crate::ios_proxy::PRIVATE_FLAG_TEST.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let state = dir.path().join("node.json");
         let first = two_free_ports();
@@ -1584,6 +1947,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_pac_port_taken_turns_ios_capture_off() {
+        let _flag = crate::ios_proxy::PRIVATE_FLAG_TEST.lock().await;
         let (config, pac_port) = serving(1);
         let _taken = std::net::TcpListener::bind((LOOPBACK, pac_port)).unwrap();
         let dir = tempfile::tempdir().unwrap();
@@ -1600,6 +1964,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_phone_whose_port_cannot_be_bound_is_not_offered() {
+        let _flag = crate::ios_proxy::PRIVATE_FLAG_TEST.lock().await;
         let (config, _) = serving(1);
         let phone_port = *config.ports.start();
         let dir = tempfile::tempdir().unwrap();
@@ -1624,6 +1989,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_phone_set_up_while_the_node_runs_is_served_and_offered() {
+        let _flag = crate::ios_proxy::PRIVATE_FLAG_TEST.lock().await;
         let (config, pac_port) = serving(2);
         let dir = tempfile::tempdir().unwrap();
         let state = dir.path().join("node.json");

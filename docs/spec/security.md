@@ -182,7 +182,12 @@ This document states what protects that today, what does not yet, and the target
     (ADR-0013) does not, so a manual session on a phone whose Node crashed mid-tunnel and has not
     restarted keeps a dead proxy (no traffic, but no other listener either). The Node's listeners
     are unauthenticated loopback TCP, so any process on the Node host can use a live tunnel too;
-    run Nodes as a dedicated user. Tunnels are not available on iOS.
+    run Nodes as a dedicated user. On a real iPhone (amendment 2026-12-15) the tunnel rides the
+    phone's own proxy port, and during the session any app on the iPhone can reach the allowed
+    hosts through it. Unlike Android's loopback listeners, other processes on the Node host
+    cannot: the port admits only the address that last fetched the phone's PAC (inside
+    `XENON_IOS_CAPTURE_ALLOW`). With the Node down, the PAC's trailing `DIRECT` lets the phone
+    connect directly, so it may reach a same-named host on the lab's LAN.
 
 21. **Webhook URLs and signing secrets are stored in plain text** (ADR-0028). The Hub needs both
     to post and sign, so they are not hashed; anyone who can read `webhook_endpoints` can post to

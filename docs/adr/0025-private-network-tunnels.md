@@ -105,15 +105,17 @@ Node's network or the Hub's through a tunnel.
     tunnel and a missing one.
   - It was created by the caller. Otherwise it's 403, for everyone, including org admins.
   - Its client is connected.
-  - The requested platform isn't iOS.
+  - On iOS: no `xenon:networkPorts`, no `xenon:networkProxy: false`, no simulator, and some iPhone
+    of the organisation lists `network.tunnel` (amendment 2026-12-15).
 
   A refusal never takes a lease. The tunnel is checked again after allocation, because the queue
   may have waited minutes. A tunnel closed meanwhile, or one whose client has left, ends the
   session before Appium starts.
 
 - After allocation the device's Node must list `network.tunnel` in `supported_commands`, and the
-  device must be Android. Otherwise the session ends (`network_tunnel_unsupported`) before Appium
-  starts. It never runs silently without the tunnel. This is not a failed grant (only `lease.grant`
+  device must be Android, or a real iPhone set up for routing that lists `network.tunnel` as a
+  device capability (amendment 2026-12-15). Otherwise the session ends
+  (`network_tunnel_unsupported`) before Appium starts. It never runs silently without the tunnel. This is not a failed grant (only `lease.grant`
   failures count toward quarantine), so it can't quarantine a device.
 - The tunnel rides in `automation.start` params (`network: {channel_id, hosts, ports, proxy}`), not
   in a new `/ws/nodes` message type, which a Hub that doesn't know it would answer by closing the
@@ -151,19 +153,30 @@ Node's network or the Hub's through a tunnel.
   put it back. With nothing listening on the device port, the phone has no web traffic in the
   meantime, but no stranger's listener either.
 
-### Phone end: iOS (not built; not shown possible)
+### Phone end: iOS (amendment 2026-12-15)
 
-No way was found to route an app's traffic without MDM, a profile, `devicectl` or a
-tester-installed VPN app. Two candidates remain, neither tried. The first is the CoreDeviceProxy
-tunnel above. The second builds on the one measured half:
+An iPhone set up for capture (`xenon-node ios-capture-setup`, ADR-0034) gets a tunnel through the
+same per-phone proxy port, with no new setup on the phone. The earlier candidates (a forwarder in
+the XCTest runner, the CoreDeviceProxy tunnel) are not used. Decided:
 
-- a forwarder inside the Node-started XCTest runner, listening on the phone's loopback
-- carrying bytes over a host-opened usbmux connection
-
-It could only serve apps pointed at `http://127.0.0.1:<port>` and would mean changing
-WebDriverAgent. It isn't built. iOS sessions asking for a tunnel are refused with that reason. (An iPhone can be
-captured, not tunnelled: ADR-0034, amendment 2026-12-13, uses a per-phone proxy set on the
-phone once, and amends this ADR's "the Node never dials a target" for that case.)
+- The port has a third mode. During a tunnel session, hosts the tunnel allows go only through the
+  relay, never dialled from the Node; a failed tunnel dial answers 502. Every other host is served
+  as when the phone is idle. With capture as well, allowed hosts are captured and sent through the
+  tunnel, the rest captured and sent direct. A phone serves one session at a time.
+- Proxy only. `xenon:networkPorts` is refused on iOS, since the PAC sends loopback `DIRECT` and the
+  phone never offers `localhost` to the Node. `xenon:networkProxy: false` and simulators are refused
+  too.
+- The Node lists device capability `network.tunnel` on an iPhone exactly when it lists
+  `network.capture` and `XENON_IOS_CAPTURE_PRIVATE` is on. Without that, the PAC sends private names
+  and literals `DIRECT` and they never reach the Node. A Mac Node needs no adb for this.
+- The Hub refuses before any lease when no iPhone of the organisation lists it (the answer names
+  `xenon-node ios-capture-setup`). After allocation an iPhone that does not list it ends the
+  session `network_tunnel_unsupported`, unquarantined. The tunnel-use audit records `platform`.
+- If the client or the relay goes away mid-session, the phone stays held and allowed hosts answer
+  502 until the session ends. It is not returned to idle, which would dial them direct.
+- Known limit: the PAC ends `PROXY <mac>.local:<port>; DIRECT`. With the Node down the phone may
+  fall back to `DIRECT` and reach a same-named host on the lab's LAN. A 502 from a running Node does
+  not cause it.
 
 ### Relay framing and bounds
 
@@ -222,7 +235,7 @@ phone once, and amends this ADR's "the Node never dials a target" for that case.
   services too must list them, or `*`.
 - Manual (non-Appium) sessions can't use tunnels yet. Cleanup (ADR-0013) doesn't reset the proxy:
   the Node's own start-up and `automation.start` checks do.
-- Not done: iOS; HTTP/3 (QUIC over UDP goes around an HTTP proxy, so apps fall back to TCP); a
+- Not done: `xenon:networkPorts` on iOS; HTTP/3 (QUIC over UDP goes around an HTTP proxy, so apps fall back to TCP); a
   dashboard page; tunnels used by more than one Hub process.
 
 ## Verified (2026-11-25)

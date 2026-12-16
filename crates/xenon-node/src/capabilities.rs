@@ -264,6 +264,15 @@ fn has_core_device(os_version: &str) -> bool {
     major.is_some_and(|major| (major, minor) >= (17, 4))
 }
 
+/// A real iPhone set up against this Node, with its proxies serving: the one rule for both
+/// `network.capture` and (with private routing) `network.tunnel`, so a tunnel is never offered
+/// where capture is not.
+fn iphone_captures(d: &ReportedDevice) -> bool {
+    d.platform == Platform::Ios
+        && !crate::simulator::is_simulator(&d.udid)
+        && crate::ios_proxy::is_set_up(&d.udid)
+}
+
 /// The inventory as the Hub should see it: each device with its capabilities.
 pub fn stamp(devices: Vec<ReportedDevice>, features: Features) -> Vec<ReportedDevice> {
     devices
@@ -282,11 +291,16 @@ pub fn stamp(devices: Vec<ReportedDevice>, features: Features) -> Vec<ReportedDe
                     // iPhone's Wi-Fi proxy is set once by hand, so only one set up against this
                     // Node, with its proxies serving, is offered (`ios_proxy`).
                     .chain(
-                        (d.platform == xenon_proto::Platform::Android
-                            || (d.platform == xenon_proto::Platform::Ios
-                                && !crate::simulator::is_simulator(&d.udid)
-                                && crate::ios_proxy::is_set_up(&d.udid)))
-                        .then_some(&crate::capture::CAPABILITY),
+                        (d.platform == xenon_proto::Platform::Android || iphone_captures(&d))
+                            .then_some(&crate::capture::CAPABILITY),
+                    )
+                    // A real iPhone's tunnel rides that same proxy, so it is offered only where
+                    // capture is and the PAC sends private names through it: else a staging
+                    // host would go direct from the phone and never reach the tunnel. An Android
+                    // phone's tunnel stays the Node's (`supported_commands`).
+                    .chain(
+                        (iphone_captures(&d) && crate::ios_proxy::private_through_proxy())
+                            .then_some(&crate::net_tunnel::CAPABILITY),
                     )
                     // An emulator the Node can put its capture CA on (probed at attach).
                     .chain(
@@ -513,6 +527,50 @@ mod tests {
         crate::ios_proxy::note_set_up("CAP-SIM-1", true);
         assert!(!lists_capture("CAP-SIM-1", Platform::Ios));
         crate::ios_proxy::note_set_up("CAP-SIM-1", false);
+    }
+
+    fn lists_tunnel(udid: &str, platform: Platform) -> bool {
+        stamp(vec![device_on(udid, platform)], ALL)[0]
+            .capabilities
+            .as_ref()
+            .unwrap()
+            .contains(&crate::net_tunnel::CAPABILITY.to_string())
+    }
+
+    /// With private routing off the PAC sends private and plain names direct from the phone: a
+    /// tunnel to a staging host would never reach the Node.
+    #[test]
+    fn a_set_up_iphone_lists_network_tunnel_only_with_private_routing() {
+        let _flag = crate::ios_proxy::PRIVATE_FLAG_TEST.blocking_lock();
+        let udid = "TUN-IPHONE-1";
+        crate::ios_proxy::note_set_up(udid, true);
+        crate::ios_proxy::note_private(true);
+        assert!(crate::ios_proxy::private_through_proxy());
+        assert!(lists_tunnel(udid, Platform::Ios));
+        crate::ios_proxy::note_private(false);
+        assert!(!lists_tunnel(udid, Platform::Ios));
+        assert!(
+            lists_capture(udid, Platform::Ios),
+            "capture is still offered"
+        );
+        crate::ios_proxy::note_private(true);
+        crate::ios_proxy::note_set_up(udid, false);
+        assert!(!lists_tunnel(udid, Platform::Ios), "not set up");
+        crate::simulator::mark_for_test("TUN-SIM-1");
+        crate::ios_proxy::note_set_up("TUN-SIM-1", true);
+        assert!(!lists_tunnel("TUN-SIM-1", Platform::Ios), "a simulator");
+        crate::ios_proxy::note_set_up("TUN-SIM-1", false);
+        crate::ios_proxy::note_private(false);
+    }
+
+    /// An Android phone's tunnel is the Node's (`supported_commands`), matched there.
+    #[test]
+    fn android_devices_do_not_list_network_tunnel() {
+        let _flag = crate::ios_proxy::PRIVATE_FLAG_TEST.blocking_lock();
+        crate::ios_proxy::note_private(true);
+        assert!(!lists_tunnel("TUN-ANDROID-1", Platform::Android));
+        assert!(!lists_tunnel("emulator-5922", Platform::Android));
+        crate::ios_proxy::note_private(false);
     }
 
     #[test]

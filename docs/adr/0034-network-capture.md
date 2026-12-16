@@ -390,6 +390,21 @@ dedicated test phones, so that is acceptable.
 - Every Wi-Fi connection of a set-up phone passes the Node while it runs. Nothing but a capturing
   session records or decrypts it.
 
+### Amendment 2026-12-15: a tunnel on an iPhone's port
+
+A phone's port now has three modes: idle, a session's capture, a session's tunnel (ADR-0025,
+amendment 2026-12-15). One session holds the port, and may hold capture and tunnel together.
+
+- In a tunnel session, hosts the tunnel allows are relayed through the tunnel and never dialled from
+  the Node; a failed tunnel dial is a 502. Other hosts are served as idle, under the same guards,
+  and nothing is logged.
+- With capture as well, allowed hosts are captured and sent through the tunnel, the rest captured
+  and sent direct.
+- The relay closing does not return the port to idle: allowed hosts answer 502 until the session
+  ends. The port, PAC, token and allow-list rules above are unchanged.
+- Tunnel-only connections share the idle limits (256 per phone, closed after 10 minutes with no
+  bytes either way); capture holds do not.
+
 ### Amendment 2026-12-14: a user CA on real Android phones
 
 A real Android phone has no root to put the CA in the system store, and the Node never installs

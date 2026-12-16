@@ -589,7 +589,7 @@ impl Registry {
 static SET_UP: Mutex<std::collections::BTreeSet<String>> =
     Mutex::new(std::collections::BTreeSet::new());
 
-/// Counts changes to `SET_UP`, so the Hub connection re-sends the inventory.
+/// Counts changes to `SET_UP` and `PRIVATE`, so the Hub connection re-sends the inventory.
 static CHANGES: std::sync::LazyLock<tokio::sync::watch::Sender<u64>> =
     std::sync::LazyLock::new(|| tokio::sync::watch::channel(0).0);
 
@@ -611,6 +611,30 @@ pub fn note_set_up(udid: &str, set_up: bool) {
     if changed {
         CHANGES.send_modify(|n| *n = n.wrapping_add(1));
     }
+}
+
+/// Whether private names and addresses reach the Node through the phones' proxies
+/// (`XENON_IOS_CAPTURE_PRIVATE`), as `ios_listener::serve` was configured.
+static PRIVATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Held by tests that set or read [`PRIVATE`], which every test in the process shares.
+#[cfg(test)]
+pub(crate) static PRIVATE_FLAG_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Record whether the phones' proxies carry private names and addresses.
+/// Must mirror the served `IosProxyConfig::allow_private`: `automation` checks a start against the
+/// proxies' own config, the capabilities sent to the Hub read this flag.
+pub fn note_private(on: bool) {
+    let before = PRIVATE.swap(on, std::sync::atomic::Ordering::SeqCst);
+    if before != on {
+        CHANGES.send_modify(|n| *n = n.wrapping_add(1));
+    }
+}
+
+/// Whether the PAC sends private names and addresses through the phone's proxy: only then can
+/// a tunnel's staging hosts reach the Node.
+pub fn private_through_proxy() -> bool {
+    PRIVATE.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// Changes whenever a phone becomes offered or stops being.
