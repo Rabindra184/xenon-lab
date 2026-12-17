@@ -710,6 +710,12 @@ hour, and re-enroll it.
 
 ## 11. Monitoring and operations
 
+- **Probes.** `GET /xenon/health/live` (also `/xenon/health`) says the process is up and looks at
+  nothing else: use it for restarts (the image's `HEALTHCHECK` does). `GET /xenon/health/ready`
+  answers 503 while the database is unreachable, the API failed to load or the Hub is shutting
+  down, and 200 `degraded` while artifact storage is unreachable: use it for a load balancer or
+  uptime alert. Both are open and answer only each check's name and `ok` or `failing`; results
+  are reused for 2 seconds.
 - **Lab health.** The Hub serves `/xenon/api/v1/lab/health`, `/utilisation`, `/alerts` and
   Prometheus text at `/xenon/api/v1/metrics` (ADR-0033), per organisation. Scrape it with an API
   key limited to `viewer`, and alert on Node offline (no heartbeat within 2 minutes), device
@@ -726,15 +732,17 @@ hour, and re-enroll it.
 ### Patching and upgrades
 
 1. **Staging first.** Keep a second Mac mini or VM and a copy of the database for upgrade tests.
-2. **Hub:** build and scan a new image, back up Postgres (`xenon-backup.sh`), `docker compose pull && up -d`. Migrations
+2. **Nodes before the Hub.** A Hub quarantines the devices of a Node that cannot clean them
+   (ADR-0013, amended 2026-12-18), so upgrade every Node to a release with `device.cleanup` first.
+3. **Hub:** build and scan a new image, back up Postgres (`xenon-backup.sh`), `docker compose pull && up -d`. Migrations
    run at start. Roll back by restoring the backup and the previous image tag, since migrations
    are not reversible.
-3. **Node:** drain the Mac (no running leases; ending leases returns devices through cleanup),
+4. **Node:** drain the Mac (no running leases; ending leases returns devices through cleanup),
    then run the installer again with the new archive. Run it again to upgrade; `--uninstall`
    removes it.
-4. **macOS:** patch with MDM during a window. Check the Xcode version against the iOS versions in
+5. **macOS:** patch with MDM during a window. Check the Xcode version against the iOS versions in
    the lab, because a new Xcode can break the XCTest runners. Test one Node first.
-5. Keep Hub and Node versions compatible: Node protocol v1 adds only optional fields, so an older
+6. Keep Hub and Node versions compatible: Node protocol v1 adds only optional fields, so an older
    Node works with a newer Hub, but upgrade Nodes soon after.
 
 ## 12. Known limits to record in your risk register

@@ -19,6 +19,7 @@ import { LeasedSessionService } from '../../src/session/LeasedSessionService';
 import { SessionHistory } from '../../src/session/SessionHistory';
 import { SessionQueue } from '../../src/session/SessionQueue';
 import { CommandTimeline } from '../../src/automation/CommandTimeline';
+import { DeviceCleanupService } from '../../src/device/DeviceCleanupService';
 import { SessionMetricsService } from '../../src/session/SessionMetricsService';
 import { QUIET_MS, SessionPerformance } from '../../src/session/SessionPerformance';
 import { RunHistory } from '../../src/session/RunHistory';
@@ -40,6 +41,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   let db: any;
   let server: http.Server;
   let gateway: NodeGateway;
+  let cleanup: DeviceCleanupService | undefined;
   let automation: AutomationService;
   let metrics: SessionMetricsService;
   let performance: SessionPerformance;
@@ -57,11 +59,15 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
     metrics = new SessionMetricsService({ db, now: () => now, performance });
     gateway = new NodeGateway({ db, enrollmentToken: 'enroll', ackTimeoutMs: 500, metrics });
     gateway.attach(server);
+    // Every ended lease is cleaned before the device is free again (ADR-0013), as in the Hub.
+    cleanup = new DeviceCleanupService({ db, gateway });
+    cleanup.start(100);
     automation = new AutomationService({
       db,
       gateway,
       sessions: new LeasedSessionService({
         leases: new LeaseService(db),
+        cleanup,
         queue: new SessionQueue(db),
         gateway,
         history: new SessionHistory(db),
@@ -167,6 +173,9 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   });
 
   afterEach(async () => {
+    cleanup?.stop();
+    await cleanup?.idle();
+    cleanup = undefined;
     await node?.crash();
     await automation?.close();
     await gateway?.close();

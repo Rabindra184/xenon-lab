@@ -11,6 +11,7 @@ import type { AddressInfo } from 'net';
 import request from 'supertest';
 import { AutomationService } from '../../src/automation/AutomationService';
 import { LeaseService } from '../../src/lease/LeaseService';
+import { DeviceCleanupService } from '../../src/device/DeviceCleanupService';
 import { NodeGateway } from '../../src/node-gateway/NodeGateway';
 import { makeWebDriverRouter } from '../../src/routers/webdriver.router';
 import { makeV1ArtifactRouter } from '../../src/routers/v1-artifact.router';
@@ -56,6 +57,11 @@ const PEM =
   const wd = () => request(server);
   const captureCommands = () => node.commands.filter((c) => c.command_type === 'network.capture');
 
+  // Every ended session's device is cleaned before it is free again (ADR-0013).
+  let cleanup: DeviceCleanupService | undefined;
+  // Off once a test ends: a session ended late must not sweep tables a later test dropped.
+  let cleaning = false;
+
   async function start(
     capabilities: string[] = ['automation.start', 'network.capture'],
     supportedCommands = COMMANDS,
@@ -67,12 +73,20 @@ const PEM =
     const port = (server.address() as AddressInfo).port;
     gateway = new NodeGateway({ db, enrollmentToken: 'enroll', ackTimeoutMs: 500 });
     gateway.attach(server);
+    cleanup?.stop(); // a test that starts twice keeps one sweeping service, not two
+    cleanup = new DeviceCleanupService({ db, gateway, retryDelayMs: 50 });
     sessions = new LeasedSessionService({
       leases: new LeaseService(db),
       queue: new SessionQueue(db),
       gateway,
       history: new SessionHistory(db),
+      cleanup: { kick: () => (cleaning ? cleanup?.kick() : undefined) },
     });
+    // As the Hub does: a cleaned device serves whoever waits for one.
+    const served = sessions;
+    cleanup.on('cleaned', () => void served.dispatch().catch(() => undefined));
+    cleanup.start(50);
+    cleaning = true;
     automation = new AutomationService({
       db,
       gateway,
@@ -146,6 +160,10 @@ const PEM =
   afterEach(async () => {
     await node?.crash();
     await automation?.close();
+    // After the last session has ended: nothing kicks a sweep once the tables are gone.
+    cleaning = false;
+    cleanup?.stop();
+    await cleanup?.idle();
     await gateway?.close();
     if (server) await new Promise((resolve) => server.close(resolve));
   });

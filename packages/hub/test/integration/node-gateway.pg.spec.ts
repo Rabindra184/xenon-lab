@@ -13,6 +13,7 @@ import request from 'supertest';
 import { listenLocal } from '../support/listenLocal';
 import type { Principal } from '../../src/auth/principal';
 import { DeviceAdminService, DeviceNotFoundError } from '../../src/device/DeviceAdminService';
+import { DeviceCleanupService } from '../../src/device/DeviceCleanupService';
 import { makeV1DeviceRouter } from '../../src/routers/v1-device.router';
 import { makeV1NodeRouter } from '../../src/routers/v1-node.router';
 import { LeaseService } from '../../src/lease/LeaseService';
@@ -38,6 +39,12 @@ const ENROLLMENT_TOKEN = 'test-enrollment-token';
   let db: any;
   let server: http.Server;
   let gateway: NodeGateway;
+  let cleanup: DeviceCleanupService;
+  /** Finish the cleanup rounds ended ownership leases opened (ADR-0013). */
+  async function settle(): Promise<void> {
+    await cleanup.sweep();
+    await cleanup.idle();
+  }
   let leases: LeaseService;
   let sessions: LeasedSessionService;
   let url: string;
@@ -100,6 +107,7 @@ const ENROLLMENT_TOKEN = 'test-enrollment-token';
       helloTimeoutMs: 400,
     });
     gateway.attach(server);
+    cleanup = new DeviceCleanupService({ db, gateway });
     leases = new LeaseService(db);
     sessions = new LeasedSessionService({
       leases,
@@ -452,6 +460,9 @@ const ENROLLMENT_TOKEN = 'test-enrollment-token';
       }
       expect(await leases.listActive(ORG, 'RESERVATION')).to.deep.equal([]);
       expect(await stateOf('pixel-1')).to.equal(DeviceState.AVAILABLE);
+      // The session's device is wiped before it is anyone's (ADR-0013).
+      expect(await stateOf('pixel-2')).to.equal(DeviceState.CLEANUP);
+      await settle();
       expect(await stateOf('pixel-2')).to.equal(DeviceState.AVAILABLE);
       expect(await stateOf('pixel-3')).to.equal(DeviceState.AVAILABLE);
       // No active lease is left whose organisation differs from its device's.
@@ -907,8 +918,14 @@ const ENROLLMENT_TOKEN = 'test-enrollment-token';
       expect(Date.parse(renewed!)).to.be.greaterThan(Date.parse(session.expiresAt) + 30_000);
 
       expect(await sessions.end(session.sessionId, ORG)).to.equal(true);
+      expect(await stateOf('a')).to.equal(DeviceState.CLEANUP);
+      await settle();
       expect(await stateOf('a')).to.equal(DeviceState.AVAILABLE);
-      expect(node.commands.map((c) => c.command_type)).to.deep.equal(['lease.grant', 'lease.end']);
+      expect(node.commands.map((c) => c.command_type)).to.deep.equal([
+        'lease.grant',
+        'lease.end',
+        'device.cleanup',
+      ]);
       expect(node.commands[1].fencing_token).to.equal(session.fencingToken);
 
       expect(await sessions.end(session.sessionId, ORG)).to.equal(false);
@@ -923,8 +940,9 @@ const ENROLLMENT_TOKEN = 'test-enrollment-token';
       await down;
       expect(await sessions.end(session.sessionId, ORG)).to.equal(true);
       expect(await db.deviceLease.count({ where: { state: 'ACTIVE' } })).to.equal(0);
-      // Free again, but unreachable: not handed out until the Node reports it again.
-      expect(await stateOf('a')).to.equal(DeviceState.AVAILABLE);
+      // Its round waits for the Node: not cleaned, nor handed out, until it reports it again.
+      await settle();
+      expect(await stateOf('a')).to.equal(DeviceState.CLEANUP);
       expect(await connectionOf('a')).to.equal(ConnectionState.DISCONNECTED);
       expect((await sessions.create(ME, { platformName: 'Android' })).status).to.equal('QUEUED');
     });

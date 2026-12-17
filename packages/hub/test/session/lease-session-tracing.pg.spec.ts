@@ -26,6 +26,7 @@ import { SessionHistory } from '../../src/session/SessionHistory';
 import { SessionQueue } from '../../src/session/SessionQueue';
 import { resetInstrumentsForTest } from '../../src/telemetry/tracing';
 import { DEFAULT_ORG_ID } from '../../src/auth/principal';
+import { cleanDevices } from '../support/cleanDevices';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
 
@@ -313,6 +314,8 @@ const ms = (t: ReadableSpan['startTime']) => hrTimeToMilliseconds(t);
       // The create still is a request settled: its span and start count stay.
       expect(spans('xenon.session.create')).to.have.length(1);
       expect(await hub().end(deleted.sessionId, ORG, 'tester stopped', 'failed')).to.equal(true);
+      // Each ended session's device is wiped before the next one gets it (ADR-0013).
+      await cleanDevices(db);
 
       // Expired by hand: a TTL short enough to wait out can also run out before create answers.
       const expireLeases = () =>
@@ -325,6 +328,9 @@ const ms = (t: ReadableSpan['startTime']) => hrTimeToMilliseconds(t);
       expect((await db.session.findUnique({ where: { id: lapsed.sessionId } })).status).to.equal(
         'failed',
       );
+      // The lapsed lease ends, and its device is wiped, before the next session gets it.
+      await new LeaseService(db).expireDue();
+      await cleanDevices(db);
 
       const recovered = await hub().create(PERSON, { platformName: 'Android' }, manual);
       expect(recovered.status).to.equal('ALLOCATED');
@@ -372,6 +378,7 @@ const ms = (t: ReadableSpan['startTime']) => hrTimeToMilliseconds(t);
       expect((await db.session.findUnique({ where: { id: member } })).traceId).to.equal(other);
       // A malformed header is ignored, never refused.
       await request(base).delete(`/v1/sessions/${one.body.sessionId}`).expect(204);
+      await cleanDevices(db);
       await request(base)
         .post('/v1/sessions')
         .set('traceparent', 'garbage')
@@ -491,6 +498,7 @@ const ms = (t: ReadableSpan['startTime']) => hrTimeToMilliseconds(t);
         hub().end(created.sessionId, ORG),
         hub().dispatch(),
       ]);
+      await cleanDevices(db);
       const other = await hub().create(
         ME,
         { platformName: 'Android' },

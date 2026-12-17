@@ -19,6 +19,7 @@ import { LeasedSessionService } from '../../src/session/LeasedSessionService';
 import { SessionHistory } from '../../src/session/SessionHistory';
 import { SessionQueue } from '../../src/session/SessionQueue';
 import { CommandTimeline } from '../../src/automation/CommandTimeline';
+import { DeviceCleanupService } from '../../src/device/DeviceCleanupService';
 import {
   NetworkControlError,
   NetworkControlService,
@@ -44,6 +45,7 @@ const WITH_LOSS = [...AT_START, 'network.loss'];
   let gateway: NodeGateway;
   let automation: AutomationService;
   let sessions: LeasedSessionService;
+  let cleanup: DeviceCleanupService | undefined;
   let node: FakeNode;
 
   const wd = () => request(server);
@@ -61,12 +63,18 @@ const WITH_LOSS = [...AT_START, 'network.loss'];
     const port = (server.address() as AddressInfo).port;
     gateway = new NodeGateway({ db, enrollmentToken: 'enroll', ackTimeoutMs: 500 });
     gateway.attach(server);
+    // Every ended lease is cleaned before the device is free again (ADR-0013), as in the Hub.
+    cleanup = new DeviceCleanupService({ db, gateway });
     sessions = new LeasedSessionService({
       leases: new LeaseService(db),
       queue: new SessionQueue(db),
       gateway,
       history: new SessionHistory(db),
+      cleanup,
     });
+    const served = sessions;
+    cleanup.on('cleaned', () => void served.dispatch().catch(() => undefined));
+    cleanup.start(100);
     automation = new AutomationService({
       db,
       gateway,
@@ -130,6 +138,9 @@ const WITH_LOSS = [...AT_START, 'network.loss'];
   });
 
   afterEach(async () => {
+    cleanup?.stop();
+    await cleanup?.idle();
+    cleanup = undefined;
     await node?.crash();
     await automation?.close();
     await gateway?.close();

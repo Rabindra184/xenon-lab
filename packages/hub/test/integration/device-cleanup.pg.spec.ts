@@ -116,6 +116,7 @@ const AFTER_RESTORE = path.resolve(__dirname, '../../../../scripts/backup/after-
       name: 'mac-1',
       enrollmentToken: 'enroll',
       supportedCommands: supportedCommands ?? undefined,
+      noCleanup: supportedCommands === null,
     });
   }
 
@@ -265,15 +266,20 @@ const AFTER_RESTORE = path.resolve(__dirname, '../../../../scripts/backup/after-
     expect((await device('a')).cleanupId).to.equal(null);
   });
 
-  it('returns the device at once, without cleanup, for a Node that does not run it', async () => {
+  it('quarantines, never returns unwiped, a device whose Node does not run cleanup', async () => {
     await node.crash();
     await connect(null);
     newCleanup();
     await report(['a']);
     await endSession();
-    expect(await stateOf('a')).to.equal(DeviceState.AVAILABLE);
+    expect(await stateOf('a')).to.equal(DeviceState.CLEANUP);
     await settle();
     expect(node.commands.map((c) => c.command_type)).to.not.include('device.cleanup');
+    expect(await stateOf('a')).to.equal(DeviceState.QUARANTINED);
+    const row = await device('a');
+    // The round stays open: an unquarantine sends it through cleanup again, not to the pool.
+    expect(row.cleanupId).to.not.equal(null);
+    expect(row.stateReason).to.contain('upgrade the Node');
   });
 
   it('records what a Node runs and never sends it a command type it did not list', async () => {

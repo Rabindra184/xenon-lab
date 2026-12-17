@@ -91,12 +91,18 @@ import type { TestDb } from '../support/testDb';
       'ENDED',
     );
 
-    const served = await request(server).get(waitingUrl).set(key).expect(200);
+    // The device is wiped first (ADR-0013), then the waiting request is served.
+    let served = await request(server).get(waitingUrl).set(key).expect(200);
+    for (let i = 0; i < 100 && served.body.status !== 'ALLOCATED'; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      served = await request(server).get(waitingUrl).set(key).expect(200);
+    }
     expect(served.body).to.include({ status: 'ALLOCATED' });
     expect(BigInt(served.body.fencingToken) > BigInt(created.body.fencingToken)).to.equal(true);
     expect(node.commands.map((c) => c.command_type)).to.deep.equal([
       'lease.grant',
       'lease.end',
+      'device.cleanup',
       'lease.grant',
     ]);
 
@@ -158,6 +164,13 @@ import type { TestDb } from '../support/testDb';
     await raw('/ws/nodes/media/%E0%A4%A');
     await new Promise((resolve) => setTimeout(resolve, 50));
     await request(server).get('/xenon/health').expect(200);
+  });
+  it('answers ready once the database is reachable and the v1 path is wired', async () => {
+    const res = await request(server).get('/xenon/health/ready').expect(200);
+    expect(res.body).to.deep.equal({
+      status: 'ready',
+      checks: { accepting: 'ok', database: 'ok', api: 'ok' },
+    });
   });
   it('fails orphaned running sessions at startup and files them, keeping a live lease running', async () => {
     const db = testDb.db;

@@ -174,6 +174,12 @@ export class ArtifactStore {
   }
 
   /** True when the bucket exists (after creating it, when configured to). */
+  /** Whether the bucket answers, for readiness: never creates it (an open route calls this). */
+  async bucketReachable(): Promise<boolean> {
+    await this.client.send(new HeadBucketCommand({ Bucket: this.config.bucket }));
+    return true;
+  }
+
   async checkBucket(): Promise<boolean> {
     try {
       await this.client.send(new HeadBucketCommand({ Bucket: this.config.bucket }));

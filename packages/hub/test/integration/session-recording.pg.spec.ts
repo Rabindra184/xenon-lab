@@ -15,6 +15,7 @@ import { SessionHistory } from '../../src/session/SessionHistory';
 import { SessionQueue } from '../../src/session/SessionQueue';
 import { capabilitiesReader } from '../../src/device/capabilities';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
+import { cleanDevices } from '../support/cleanDevices';
 import type { TestDb } from '../support/testDb';
 import { DEFAULT_ORG_ID } from '../../src/auth/principal';
 
@@ -171,6 +172,8 @@ const LIMITS: RecordingLimits = {
     const sessions = service({ storage: true, nodeRecords: true });
     const first = await sessions.create(ME, { platformName: 'Android', 'xenon:name': 'first' });
     await sessions.end(first.sessionId, ORG);
+    // The one device is wiped before the next session gets it (ADR-0013).
+    await cleanDevices(db);
     const second = await sessions.create(ME, {
       platformName: 'Android',
       'xenon:name': 'second',

@@ -5,6 +5,15 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ## Unreleased
 
+### Breaking changes
+
+- **Cleanup is never skipped** (ADR-0013, amended 2026-12-18). A device whose Node does not run
+  `device.cleanup`, or that has no Node, used to go back to the pool unwiped after a session; it
+  is now quarantined (`cleanup failed: its Node does not run device.cleanup; upgrade the Node,
+  then unquarantine`), with its cleanup round left open, so it returns only once a Node cleans it.
+  Every Rust Node since 0.2.0 runs the command; upgrade any older Node before the Hub. A grant the
+  client never received still returns the device at once.
+
 ### Fixed
 
 - **The dashboard builds with Vite 6.4.6** (was 5.4.21). CVE-2026-140097 (remote code execution
@@ -21,6 +30,12 @@ version, set from the release tag (`.github/workflows/release.yml`).
   tests the suite already reports, which showed every test twice.
 
 ### Added
+
+- **Readiness probe** (OPS-002): `GET /xenon/health/ready` answers 200 when the database answers,
+  the API is wired and the Hub is accepting connections, 503 otherwise, and `degraded` (still
+  200) while artifact storage is unreachable. `GET /xenon/health/live` joins `/xenon/health`,
+  which is unchanged and still checks nothing. Open routes: each check's name and `ok` or
+  `failing`, never an error, address or bucket; one run per 2 seconds, each check bounded at 2 s.
 
 - **Network capture on real iPhones** (DBG-009, ADR-0034 amended 2026-12-13). A session asks as
   on Android (`xenon:networkCapture`, the plugin's `xe:interceptor`) and gets the same HAR, live

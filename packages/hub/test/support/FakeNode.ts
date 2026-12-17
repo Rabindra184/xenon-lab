@@ -14,10 +14,35 @@ export interface FakeNodeIdentity {
   enrollmentToken?: string;
   nodeId?: string;
   credential?: string;
-  /** Sent as `supported_commands` in node.hello; absent like an older Node by default. */
+  /**
+   * Sent as `supported_commands` in node.hello, with `device.cleanup` added: every Node the Hub
+   * returns devices to cleans them (ADR-0013). Absent: the original six commands and cleanup.
+   */
   supportedCommands?: string[];
+  /** A Node too old to clean: `supported_commands` exactly as given (absent when not given). */
+  noCleanup?: boolean;
   /** Sent as `capture_ca_pem` in node.hello (docs/adr/0034). */
   captureCaPem?: string;
+}
+
+/** The commands a Node that sends no list has (NodeGateway's ORIGINAL_COMMANDS). */
+const ORIGINAL = [
+  'lease.grant',
+  'lease.end',
+  'stream.open',
+  'stream.close',
+  'automation.start',
+  'automation.stop',
+];
+
+function advertised(identity: FakeNodeIdentity): { supported_commands?: string[] } {
+  if (identity.noCleanup) {
+    return identity.supportedCommands ? { supported_commands: identity.supportedCommands } : {};
+  }
+  const list = identity.supportedCommands ?? ORIGINAL;
+  return {
+    supported_commands: list.includes('device.cleanup') ? list : [...list, 'device.cleanup'],
+  };
 }
 
 /** Every command type the fake can run, for a Node that advertises cleanup. */
@@ -237,7 +262,7 @@ export class FakeNode {
           ...(identity.enrollmentToken ? { enrollment_token: identity.enrollmentToken } : {}),
           ...(identity.nodeId ? { node_id: identity.nodeId } : {}),
           ...(identity.credential ? { credential: identity.credential } : {}),
-          ...(identity.supportedCommands ? { supported_commands: identity.supportedCommands } : {}),
+          ...advertised(identity),
           ...(identity.captureCaPem ? { capture_ca_pem: identity.captureCaPem } : {}),
         }),
       );
@@ -273,12 +298,17 @@ export class FakeNode {
     return loss;
   }
 
-  reconnect(name: string, supportedCommands?: string[]): Promise<nodeProtocol.HubWelcomePayload> {
+  reconnect(
+    name: string,
+    supportedCommands?: string[],
+    opts: { noCleanup?: boolean } = {},
+  ): Promise<nodeProtocol.HubWelcomePayload> {
     return this.connect({
       name,
       nodeId: this.nodeId!,
       credential: this.credential!,
       supportedCommands,
+      noCleanup: opts.noCleanup,
     });
   }
 
