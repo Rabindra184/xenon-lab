@@ -526,3 +526,8 @@ unquarantine`. The round stays open (`cleanup_id` kept), so unquarantining sends
 - A grant the client never received (`release(..., { cleanup: false })`) still skips cleanup.
 - No setting turns this off. A Hub upgraded ahead of an old Node quarantines that Node's devices
   after their first lease; upgrade Nodes before or with the Hub.
+- Known limit: a device now comes free when its round finishes, not inside the release. A
+  dispatch pass already under way (the one `end()` starts) can have passed a higher-priority
+  request while the device was still in `CLEANUP` and grant it to a request further down the
+  line. The same could already happen to any device freed mid-pass; a real cleanup takes seconds
+  and a pass milliseconds, so it is rare. The `cleaned` dispatch serves the line in order.

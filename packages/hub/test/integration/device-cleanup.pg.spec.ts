@@ -266,6 +266,20 @@ const AFTER_RESTORE = path.resolve(__dirname, '../../../../scripts/backup/after-
     expect((await device('a')).cleanupId).to.equal(null);
   });
 
+  it('quarantines a device in cleanup that no Node owns, keeping its round open', async () => {
+    newCleanup();
+    await report(['a']);
+    await endSession();
+    expect(await stateOf('a')).to.equal(DeviceState.CLEANUP);
+    await db.device.updateMany({ where: { udid: 'a' }, data: { nodeId: null } });
+    await settle();
+    expect(await stateOf('a')).to.equal(DeviceState.QUARANTINED);
+    const row = await device('a');
+    expect(row.cleanupId).to.not.equal(null);
+    expect(row.stateReason).to.contain('no Node owns the device');
+    expect(node.cleanups).to.have.length(0);
+  });
+
   it('quarantines, never returns unwiped, a device whose Node does not run cleanup', async () => {
     await node.crash();
     await connect(null);
