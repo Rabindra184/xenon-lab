@@ -7,6 +7,11 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Fixed
 
+- **The dashboard builds with Vite 6.4.6** (was 5.4.21). CVE-2026-140097 (remote code execution
+  through Vite's `__vite-browser-external` module) has no 5.x fix and failed the dependency scan
+  on every change. Vite is a build tool of `packages/hub/web` only, never in the Hub image; the
+  6.x line also fixes CVE-2026-112942, whose triage entry is gone. No configuration changed.
+
 - **The CI step works with a key file** (`packages/cli/ci/xenon-run.sh`, INT-016, found on its
   first run on a real phone). With `XENON_API_KEY_FILE` the test command got no key, so the Kotest
   example stopped at its start: it now reads the same file (as the client does: it wins over

@@ -28,15 +28,6 @@ vulnerabilities:
       pnpm audit reports this; Trivy's database may not, which is fine.
     expired_at: 2027-03-01
 
-  - id: CVE-2026-112942
-    purls:
-      - pkg:npm/vite@5.4.21
-    statement: >-
-      launch-editor path check bypass on Windows in Vite's dev server. Vite is a dev dependency
-      of the dashboard (packages/hub/web): it builds static files and is never in the Hub
-      image or a release. Fixed in Vite 6.4.4+; the major bump is its own change.
-    expired_at: 2027-03-01
-
   # npm's own bundled packages in the Hub image (the npm CLI that ships with Node). The Hub runs
   # npm only as `npx prisma migrate deploy` in docker/hub-entrypoint.sh, which resolves the
   # installed Prisma CLI and fetches nothing, so none of these code paths (registry fetches,
