@@ -10,6 +10,8 @@
 #                                 (FBGadsCommands.m / XCUIDevice+Gads.m). Required.
 #   XENON_INPUT_RUNNER_BUNDLE_ID  default dev.xenon.InputAgent. Must be registrable by your team.
 #   XENON_DEVELOPMENT_TEAM        Apple team id; default: whatever the project is set to.
+#   XENON_IOS_DEPLOYMENT_TARGET   default 15.0, the lowest Xcode 27.3 builds for (WebDriverAgent's
+#                                 project says 13.0, which it refuses).
 #   XENON_IOS_DESTINATION         default generic/platform=iOS. Use id=<udid> if signing needs a
 #                                 registered device.
 #   XENON_BUILD_DIR               where to build, default native/ios-input-runner/build.
@@ -49,6 +51,7 @@ xcodebuild build-for-testing \
   -destination "$destination" \
   -derivedDataPath "$work/derived" \
   -allowProvisioningUpdates \
+  IPHONEOS_DEPLOYMENT_TARGET="${XENON_IOS_DEPLOYMENT_TARGET:-15.0}" \
   ${team_args[@]+"${team_args[@]}"} \
   > "$work/build.log" 2>&1 || { tail -30 "$work/build.log" >&2; echo "error: build failed, see $work/build.log" >&2; exit 1; }
 
