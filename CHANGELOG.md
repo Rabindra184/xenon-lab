@@ -5,6 +5,28 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ## Unreleased
 
+### Breaking changes
+
+- **Node.js 22.12 or later** (`engines` of the workspace, `@xenon-device-management/cli` and
+  `xenon-tunnel`, was 20.9, 18 and none). Node 20 reached end of life in April 2026, and Vite 8
+  needs 22.12. A Hub run from source, a `xenon` CLI or a `xenon-tunnel` on an older Node must be
+  upgraded first; the Hub image is unaffected. The `xenon-test` GitHub Action builds the client
+  with the runner's own Node: on an older one it still works, with an "Unsupported engine"
+  warning, until the workflow sets up Node 22.12 or later.
+
+### Changed
+
+- **Node 24, the active LTS, everywhere Xenon is built or shipped.** CI, the release and the
+  integration workflows set up Node 24 (they were still on Node 20, past its end of life), and
+  the Hub image builds and runs on `node:24-slim` (was `node:22-slim`). `@types/node` follows (24).
+  TypeScript's `lib` is now ES2023 for the packages and ES2022 for the dashboard (it was ES2020,
+  and `@types/node` 24 no longer declares `Array.prototype.at` for older libs); `target` stays
+  ES2020, so the emitted JavaScript is unchanged.
+- **The dashboard builds with Vite 8** (Rolldown) and `@vitejs/plugin-react` 6 (was Vite 6.4.6
+  and 4.7). Its configuration files are ES modules now (`web/vite.config.mts`,
+  `web/postcss.config.mjs`), which Vite 8 and Node 24 load natively without a warning; nothing
+  else in them changed. Vite is a build tool of `packages/hub/web` only, never in the Hub image.
+
 ### Fixed
 
 - **The dashboard builds with Vite 6.4.6** (was 5.4.21). CVE-2026-140097 (remote code execution

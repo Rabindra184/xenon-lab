@@ -870,7 +870,7 @@ real device; say so if you could not do one.
 - **Lazy dynamic imports in `createHubServer`**: router wiring is wrapped in
   `try { await import(...) } catch { log.warn(...) }` so a missing subsystem degrades instead of
   crashing. Don't turn these into top-level imports without checking every transitive dependency.
-- **Tailwind content discovery** fails silently unless `packages/hub/web/postcss.config.js` resolves
+- **Tailwind content discovery** fails silently unless `packages/hub/web/postcss.config.mjs` resolves
   the config by absolute path. Symptom: utilities like `bg-card` are missing.
 - **Wide tables and sideways page scroll**: `tokens.css` makes every `table` `position: relative`.
   A visually hidden label (`sr-only` is absolutely positioned) in a wide table's cell otherwise

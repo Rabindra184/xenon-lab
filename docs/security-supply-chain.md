@@ -150,9 +150,10 @@ they are not scanned or pinned here.
 - **Hub image**: on `node:20-slim` there were 25 fixable HIGH/CRITICAL Debian findings (gnutls,
   perl, pcre2, zlib, pam, apt...), because that tag stopped receiving updates when Node 20
   reached end of life. There were also about 50 in the npm CLI's own bundled packages and in the
-  global `pnpm@9` left in the image. The image now builds on `node:22-slim` and runs
-  `apt-get upgrade`, which leaves no fixable Debian finding. CI keys that layer by day
-  (`APT_REFRESH`), so its build cache never holds back a Debian fix for longer than a day.
+  global `pnpm@9` left in the image. The image then moved to `node:22-slim` (now
+  `node:24-slim`, the LTS) and runs `apt-get upgrade`, which leaves no fixable Debian
+  finding. CI keys that layer by day (`APT_REFRESH`), so its build cache never holds back a
+  Debian fix for longer than a day.
   pnpm is removed in the layer that used it. The npm CLI's bundled packages (brace-expansion,
   ip-address, pacote, picomatch, sigstore) are triaged, scoped to npm's own directory: the Hub
   runs npm only as `npx prisma migrate deploy`, which fetches nothing.
