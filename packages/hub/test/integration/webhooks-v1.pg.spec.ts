@@ -56,6 +56,28 @@ interface Received {
 
   const deliveries = (where: Record<string, unknown> = {}) =>
     db.webhookEndpointDelivery.findMany({ where, orderBy: { createdAt: 'asc' } });
+  /**
+   * Runs `fn` with the Hub's wall clock `ms` ahead of the database's, as a Docker VM's clock
+   * that lags its host leaves it. The worker goes by Postgres's clock, so must its peers.
+   */
+  const withHubClockAhead = async <T>(ms: number, fn: () => Promise<T>): Promise<T> => {
+    const Real = Date;
+    class Ahead extends Real {
+      constructor(...args: any[]) {
+        if (args.length === 0) super(Real.now() + ms);
+        else super(...(args as [any]));
+      }
+      static now() {
+        return Real.now() + ms;
+      }
+    }
+    globalThis.Date = Ahead as DateConstructor;
+    try {
+      return await fn();
+    } finally {
+      globalThis.Date = Real;
+    }
+  };
   /** Every waiting delivery due now, as if its retry time had come. */
   const makeDue = () =>
     db.$executeRawUnsafe(
@@ -553,6 +575,29 @@ interface Received {
       } catch (err) {
         expect((err as WebhookError).code).to.equal('already_queued');
       }
+    });
+
+    it("queues a delivery again due by the database's clock, whatever the Hub's says", async () => {
+      answer = () => 404;
+      const { webhook } = await queued();
+      const w = worker();
+      await w.tick();
+      const [row] = await deliveries();
+      answer = () => 200;
+      await withHubClockAhead(60_000, () => service.redeliver(ORG, webhook.id, row.id));
+      expect(await w.tick()).to.equal(1);
+      expect((await deliveries())[0]).to.include({ status: 'delivered' });
+    });
+
+    it("leaves a claim in flight alone when turned off, by the database's clock", async () => {
+      answer = () => 200;
+      const { webhook } = await queued();
+      await db.$executeRawUnsafe(
+        `UPDATE webhook_deliveries SET status = 'sending', claim_token = 'live',
+                claimed_until = now() AT TIME ZONE 'utc' + interval '30 s'`,
+      );
+      await withHubClockAhead(60_000, () => service.update(ORG, webhook.id, { active: false }));
+      expect((await deliveries())[0]).to.include({ status: 'sending', claimToken: 'live' });
     });
 
     it('deletes finished deliveries past their retention, and keeps the rest', async () => {
