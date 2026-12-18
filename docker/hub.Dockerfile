@@ -1,10 +1,11 @@
 # ── Build stage ───────────────────────────────────────────────
-# Node 22: node:20-slim stopped receiving Debian updates when Node 20 reached end of life, and the
-# image scan (docs/security-supply-chain.md) gates on fixable OS findings.
+# Node 24, the active LTS: Node 20 reached end of life in April 2026 (and node:20-slim stopped
+# receiving Debian updates), and the image scan (docs/security-supply-chain.md) gates on fixable
+# OS findings.
 # --platform=$BUILDPLATFORM: the build output is JavaScript, the same for every architecture, so a
 # multi-arch build compiles it once, natively, and emulates only the runtime stage's installs.
 # BUILDPLATFORM is BuildKit's (buildx); Docker's legacy builder leaves it empty and stops here.
-FROM --platform=$BUILDPLATFORM node:22-slim AS builder
+FROM --platform=$BUILDPLATFORM node:24-slim AS builder
 
 RUN npm install -g pnpm@9
 
@@ -31,7 +32,7 @@ RUN pnpm --filter @xenon-device-management/core run build
 RUN pnpm --filter @xenon-device-management/hub  run build
 
 # ── Runtime stage ─────────────────────────────────────────────
-FROM node:22-slim AS runtime
+FROM node:24-slim AS runtime
 
 # ffmpeg (overlay, concat, png, libx264) and a font burn recording marks into a copy (ADR-0048);
 # without them that route answers 501. The upgrade takes Debian security fixes published since
