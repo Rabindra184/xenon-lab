@@ -14,6 +14,7 @@ import { DeviceAdminService } from '../../src/device/DeviceAdminService';
 import { DeviceCleanupService } from '../../src/device/DeviceCleanupService';
 import type { DeviceCleanupOptions } from '../../src/device/DeviceCleanupService';
 import { LeaseService } from '../../src/lease/LeaseService';
+import { NodeAdminService } from '../../src/node-gateway/NodeAdminService';
 import { NodeGateway } from '../../src/node-gateway/NodeGateway';
 import { LeasedSessionService } from '../../src/session/LeasedSessionService';
 import type { AllocatedSession, QueuedSession } from '../../src/session/LeasedSessionService';
@@ -278,6 +279,90 @@ const AFTER_RESTORE = path.resolve(__dirname, '../../../../scripts/backup/after-
     expect(row.cleanupId).to.not.equal(null);
     expect(row.stateReason).to.contain('no Node owns the device');
     expect(node.cleanups).to.have.length(0);
+  });
+
+  it('quarantines a device whose Node was revoked during its session, naming the revoke', async () => {
+    await report(['a']);
+    await sessions.create(ME, ANDROID);
+    const nodeId = (await device('a')).nodeId;
+    // As the Nodes page does: leases end, the connection drops, the devices are unreachable.
+    await new NodeAdminService(db, leases, gateway).revoke(ORG, nodeId);
+    for (let i = 0; i < 50 && (await device('a')).connectionState !== 'DISCONNECTED'; i++) {
+      await sleep(20);
+    }
+    expect(await stateOf('a')).to.equal(DeviceState.CLEANUP);
+
+    await settle();
+    const row = await device('a');
+    expect(row.lifecycleState).to.equal(DeviceState.QUARANTINED);
+    expect(row.stateReason).to.match(/^cleanup failed: its Node mac-1 was revoked/);
+    expect(row.cleanupId).to.be.a('string');
+    expect(node.cleanups).to.have.length(0);
+  });
+
+  it('a revoked Node restored and reconnected cleans its device once it is unquarantined', async () => {
+    await report(['a']);
+    await sessions.create(ME, ANDROID);
+    const nodeId = (await device('a')).nodeId;
+    const admin = new NodeAdminService(db, leases, gateway);
+    await admin.revoke(ORG, nodeId);
+    for (let i = 0; i < 50 && (await device('a')).connectionState !== 'DISCONNECTED'; i++) {
+      await sleep(20);
+    }
+    await settle();
+    expect(await stateOf('a')).to.equal(DeviceState.QUARANTINED);
+
+    await admin.restore(ORG, nodeId);
+    await connect();
+    await report(['a']);
+    expect((await device('a')).nodeId).to.equal(nodeId);
+    // Still quarantined: the sweep must not clean or requarantine it behind the operator's back.
+    await settle();
+    expect(await stateOf('a')).to.equal(DeviceState.QUARANTINED);
+    expect(node.cleanups).to.have.length(0);
+
+    expect(
+      await new DeviceAdminService(db).unquarantine(ORG, await targetOf(db, ORG, 'a')),
+    ).to.equal(DeviceState.CLEANUP);
+    await settle();
+    expect(node.cleanups).to.have.length(1);
+    expect(await stateOf('a')).to.equal(DeviceState.AVAILABLE);
+  });
+
+  it('quarantines an unreachable device in cleanup that no Node owns', async () => {
+    await report(['a']);
+    await endSession();
+    await report([]);
+    await db.device.updateMany({ where: { udid: 'a' }, data: { nodeId: null } });
+    await settle();
+    expect(await stateOf('a')).to.equal(DeviceState.QUARANTINED);
+    expect((await device('a')).stateReason).to.contain('no Node owns the device');
+  });
+
+  it('quarantines a device in cleanup whose Node no longer exists', async () => {
+    await report(['a']);
+    await endSession();
+    await report([]);
+    await db.device.updateMany({ where: { udid: 'a' }, data: { nodeId: 'node-gone' } });
+    await settle();
+    expect(await stateOf('a')).to.equal(DeviceState.QUARANTINED);
+    expect((await device('a')).stateReason).to.contain('its Node no longer exists');
+  });
+
+  it('keeps waiting, not quarantined, for a device whose Node is only offline', async () => {
+    await report(['a']);
+    await endSession();
+    await node.crash();
+    for (let i = 0; i < 50 && (await device('a')).connectionState !== 'DISCONNECTED'; i++) {
+      await sleep(20);
+    }
+    await settle();
+    expect(await stateOf('a')).to.equal(DeviceState.CLEANUP);
+
+    await connect();
+    await report(['a']);
+    await settle();
+    expect(await stateOf('a')).to.equal(DeviceState.AVAILABLE);
   });
 
   it('quarantines, never returns unwiped, a device whose Node does not run cleanup', async () => {

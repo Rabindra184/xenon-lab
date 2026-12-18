@@ -56,15 +56,16 @@ cleared[] }`, or `error` with `device_unreachable`, `cleanup_failed`, `cleanup_t
 
 ### Outcomes on the Hub
 
-| Gateway outcome                              | Device                                                                          |
-| -------------------------------------------- | ------------------------------------------------------------------------------- |
-| `ok`                                         | `CLEANUP_SUCCEEDED` → `AVAILABLE` (→ `RESERVED` if a reservation is still live) |
-| `failed` (Node ran it and reported an error) | `CLEANUP_FAILED` → `QUARANTINED`, reason `cleanup failed: …`                    |
-| `timeout` (accepted, no result in time)      | `CLEANUP_FAILED` → `QUARANTINED`                                                |
-| `rejected`, `not_acknowledged`               | stays `CLEANUP`; retried after 10 s; the 3rd such answer in a row quarantines   |
-| `node_offline`, `node_disconnected`          | stays pending; retried; the Node going away makes the device `DISCONNECTED`     |
-| Node does not advertise `device.cleanup`     | `CLEANUP_FAILED` → `QUARANTINED` (amended 2026-12-18; was `CLEANUP_SUCCEEDED`)  |
-| Device has no Node                           | `CLEANUP_FAILED` → `QUARANTINED` (amended 2026-12-18; was `CLEANUP_SUCCEEDED`)  |
+| Gateway outcome                                        | Device                                                                          |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------- |
+| `ok`                                                   | `CLEANUP_SUCCEEDED` → `AVAILABLE` (→ `RESERVED` if a reservation is still live) |
+| `failed` (Node ran it and reported an error)           | `CLEANUP_FAILED` → `QUARANTINED`, reason `cleanup failed: …`                    |
+| `timeout` (accepted, no result in time)                | `CLEANUP_FAILED` → `QUARANTINED`                                                |
+| `rejected`, `not_acknowledged`                         | stays `CLEANUP`; retried after 10 s; the 3rd such answer in a row quarantines   |
+| `node_offline`, `node_disconnected`                    | stays pending; retried; the Node going away makes the device `DISCONNECTED`     |
+| Node does not advertise `device.cleanup`               | `CLEANUP_FAILED` → `QUARANTINED` (amended 2026-12-18; was `CLEANUP_SUCCEEDED`)  |
+| Device has no Node                                     | `CLEANUP_FAILED` → `QUARANTINED` (amended 2026-12-18; was `CLEANUP_SUCCEEDED`)  |
+| Node revoked or its row missing (any connection state) | `CLEANUP_FAILED` → `QUARANTINED`, reason names the cause (2026-12-18)           |
 
 Every completion is compare-and-set on `cleanup_id`, so a late answer from an earlier round
 changes nothing. A device only reaches `AVAILABLE` from a round on a definite `ok`.
@@ -531,3 +532,14 @@ unquarantine`. The round stays open (`cleanup_id` kept), so unquarantining sends
   request while the device was still in `CLEANUP` and grant it to a request further down the
   line. The same could already happen to any device freed mid-pass; a real cleanup takes seconds
   and a pass milliseconds, so it is rare. The `cleaned` dispatch serves the line in order.
+- A device in `CLEANUP` whose Node is revoked (ADR-0063), whose `node_id` names no Node, or
+  that has none is quarantined by the sweep whatever its connection state, with the round left
+  open and a reason that says why (`its Node <name> was revoked; restore it and let it
+reconnect, then unquarantine`). Before, revoking a Node made its devices `DISCONNECTED`, which
+  is never claimed, so they stayed in `CLEANUP` for good with nothing saying why. A device whose
+  Node is only offline still waits in `CLEANUP` and is cleaned when the Node is back; the Node
+  being offline is what the lab alert reports. A `device.cleanup` already in flight when the
+  Node was revoked can still answer `ok` after the quarantine: the device then stays
+  `QUARANTINED` but its round is closed, since the Node did clean it. Restoring the Node does not
+  release its devices: an operator unquarantines them once it has reconnected (before, they were
+  cleaned on reconnect).

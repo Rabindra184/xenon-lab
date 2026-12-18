@@ -107,6 +107,7 @@ export class DeviceCleanupService extends EventEmitter {
         do {
           this.again = false;
           await this.openOwed();
+          await this.quarantineOrphaned();
           for (const device of await this.claim()) this.track(this.clean(device));
         } while (this.again);
       } finally {
@@ -180,6 +181,58 @@ export class DeviceCleanupService extends EventEmitter {
           notBefore: null,
         });
         log.info(`Device ${device.id} owes a cleanup; ${device.state} -> ${DeviceState.CLEANUP}`);
+      }
+    });
+  }
+
+  /**
+   * A device in CLEANUP whose Node is revoked, has no row or is unset has nobody left to clean
+   * it: its connection is DISCONNECTED, so it is never claimed, and it would stay in CLEANUP with
+   * no word of why. Quarantine it, whatever its connection, with the round left open and a reason
+   * that says what to do. A Node that is only offline is waited for: it cleans on its return. A
+   * command already in flight may still answer `ok` later, which closes the round (`finish`).
+   */
+  private async quarantineOrphaned(): Promise<void> {
+    await this.db.$transaction(async (tx) => {
+      const orphaned = await tx.$queryRawUnsafe<
+        { id: string; udid: string; cleanupId: string; reason: string }[]
+      >(
+        `WITH orphaned AS (
+           SELECT d.id,
+                  CASE WHEN d.node_id IS NULL THEN 'no Node owns the device to clean it'
+                       WHEN n.id IS NULL THEN 'its Node no longer exists'
+                       ELSE 'its Node ' || n.name || ' was revoked; restore it and let it '
+                            || 'reconnect, then unquarantine'
+                  END AS reason
+             FROM "Device" d LEFT JOIN nodes n ON n.id = d.node_id
+            WHERE d.lifecycle_state = $1
+              AND (d.node_id IS NULL OR n.id IS NULL OR n.revoked_at IS NOT NULL)
+            ORDER BY d."updatedAt" ASC
+            LIMIT $2
+              FOR UPDATE OF d SKIP LOCKED)
+         UPDATE "Device" d
+            -- Kept open (or opened) so an unquarantine cleans it before anyone uses it.
+            SET cleanup_id = COALESCE(d.cleanup_id, gen_random_uuid()::text)
+           FROM orphaned o
+          WHERE d.id = o.id
+          RETURNING d.id, d.udid, d.cleanup_id AS "cleanupId", o.reason`,
+        DeviceState.CLEANUP,
+        this.batchSize,
+      );
+      for (const device of orphaned) {
+        await deviceCauseTx(tx, {
+          cause: 'cleanup.failed',
+          event: E.CLEANUP_FAILED,
+          actor: CLEANUP_ACTOR,
+          ref: device.cleanupId,
+          reason: device.reason,
+        });
+        await this.update(tx, device.id, transition(DeviceState.CLEANUP, E.CLEANUP_FAILED), {
+          attempts: 0,
+          notBefore: null,
+          reason: `cleanup failed: ${device.reason}`,
+        });
+        log.warn(`Device ${device.udid}: nothing can clean it (${device.reason}); quarantined`);
       }
     });
   }
