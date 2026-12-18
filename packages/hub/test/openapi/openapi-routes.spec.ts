@@ -107,7 +107,9 @@ describe('OpenAPI document and the routes the Hub serves', function () {
 
   after(async () => {
     await new Promise((resolve) => server.close(resolve));
-    await disconnectDb();
+    // Nothing listens at that address, and a sweep may be mid-connection: the disconnect then
+    // rejects with the connection error, which says nothing about the routes.
+    await disconnectDb().catch(() => undefined);
     if (savedUrl === undefined) delete process.env.DATABASE_URL;
     else process.env.DATABASE_URL = savedUrl;
   });
