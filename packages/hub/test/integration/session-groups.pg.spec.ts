@@ -14,6 +14,7 @@ import {
   assignDevices,
   type GroupMember,
 } from '../../src/lease/LeaseService';
+import { DeviceCleanupService } from '../../src/device/DeviceCleanupService';
 import { NodeGateway } from '../../src/node-gateway/NodeGateway';
 import {
   GroupRequestError,
@@ -351,6 +352,7 @@ describe('assignDevices', () => {
     let android: FakeNode;
     let ios: FakeNode;
     let sessions: LeasedSessionService;
+    let cleanup: DeviceCleanupService;
     const services: LeasedSessionService[] = [];
     const ANDROID = { platformName: 'Android' };
     const IOS = { platformName: 'iOS' };
@@ -365,9 +367,28 @@ describe('assignDevices', () => {
         queue: new SessionQueue(db),
         gateway,
         commandTimeoutMs: 1_000,
+        // Rounds finish only in cleaned(): a device freed in the middle of the end's own dispatch
+        // pass would go to whichever request that pass had reached, not the first in line.
+        cleanup: { kick: () => undefined },
+      });
+      // As the Hub does: a cleaned device is free again, so serve whoever waits for one.
+      cleanup.on('cleaned', () => {
+        dispatching.add(service.dispatch().catch(() => undefined));
       });
       services.push(service);
       return service;
+    }
+
+    const dispatching = new Set<Promise<unknown>>();
+
+    /** Finish the cleanup rounds ended leases opened (ADR-0013), then serve the queue. */
+    async function cleaned(): Promise<void> {
+      await cleanup.sweep();
+      await cleanup.idle();
+      // The dispatches the 'cleaned' listener started, so none is still claiming a request.
+      await Promise.all([...dispatching]);
+      dispatching.clear();
+      await sessions.dispatch();
     }
 
     async function report(node: FakeNode, udids: string[], platform: 'android' | 'ios') {
@@ -388,6 +409,7 @@ describe('assignDevices', () => {
       const port = (server.address() as AddressInfo).port;
       gateway = new NodeGateway({ db, enrollmentToken: 'enroll', ackTimeoutMs: 300 });
       gateway.attach(server);
+      cleanup = new DeviceCleanupService({ db, gateway });
       android = new FakeNode(`ws://127.0.0.1:${port}/ws/nodes`);
       await android.connect({ name: 'linux-1', enrollmentToken: 'enroll' });
       ios = new FakeNode(`ws://127.0.0.1:${port}/ws/nodes`);
@@ -397,6 +419,9 @@ describe('assignDevices', () => {
 
     afterEach(async () => {
       for (const service of services.splice(0)) service.stop();
+      cleanup.stop();
+      await cleanup.idle();
+      cleanup.removeAllListeners();
       await android.crash();
       await ios.crash();
       await gateway.close();
@@ -438,13 +463,16 @@ describe('assignDevices', () => {
       const urgent = await sessions.create(ME, ANDROID, { priority: 5 });
       expect(urgent.status).to.equal('ALLOCATED');
       await sessions.end(urgent.sessionId, ORG);
+      await cleaned();
       expect(await statusOf(later.sessionId)).to.equal('QUEUED');
 
       await sessions.end(blocker.sessionId, ORG);
+      await cleaned();
       const served = (await sessions.getGroup(waiting.groupId, ORG)) as SessionGroupOutcome;
       expect(served.status).to.equal('ALLOCATED');
       expect(await statusOf(later.sessionId)).to.equal('QUEUED');
       await sessions.endGroup(waiting.groupId, ORG);
+      await cleaned();
       expect(await statusOf(later.sessionId)).to.equal('ALLOCATED');
     });
 
@@ -587,8 +615,8 @@ describe('assignDevices', () => {
       expect(await db.deviceLease.count({ where: { state: 'ACTIVE' } })).to.equal(2);
       const [won, lost] = g1.status === 'ALLOCATED' ? [g1, g2] : [g2, g1];
       await sessions.endGroup(won.groupId, ORG);
-      // Without a cleaning Node the devices come back at once.
-      await sessions.dispatch();
+      // The won group's devices are wiped before the other group gets them (ADR-0013).
+      await cleaned();
       expect(await groupStatus(lost.groupId)).to.equal('ALLOCATED');
     });
   });

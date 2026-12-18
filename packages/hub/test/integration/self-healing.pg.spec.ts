@@ -11,6 +11,7 @@ import type { AddressInfo } from 'net';
 import request from 'supertest';
 import { AutomationService } from '../../src/automation/AutomationService';
 import { LeaseService } from '../../src/lease/LeaseService';
+import { DeviceCleanupService } from '../../src/device/DeviceCleanupService';
 import { NodeGateway } from '../../src/node-gateway/NodeGateway';
 import { makeWebDriverRouter } from '../../src/routers/webdriver.router';
 import { makeHealingRouter, makeHealingSettingsRouter } from '../../src/routers/v1-healing.router';
@@ -137,6 +138,11 @@ function page(release: 1 | 2 | 'empty' | 'canvas'): string {
     return undefined;
   }
 
+  // Every ended session's device is cleaned before it is free again (ADR-0013).
+  let cleanup: DeviceCleanupService | undefined;
+  // Off once a test ends: a session ended late must not sweep tables a later test dropped.
+  let cleaning = false;
+
   async function start(selfHealing = true, tiers?: HealingTierDeps, settings?: HealingDefaults) {
     const app = express();
     app.use(express.json());
@@ -146,12 +152,19 @@ function page(release: 1 | 2 | 'empty' | 'canvas'): string {
     gateway = new NodeGateway({ db, enrollmentToken: 'enroll', ackTimeoutMs: 500 });
     gateway.attach(server);
     const leases = new LeaseService(db);
+    cleanup?.stop(); // a test that starts twice keeps one sweeping service, not two
+    cleanup = new DeviceCleanupService({ db, gateway, retryDelayMs: 50 });
     const sessions = new LeasedSessionService({
       leases,
       queue: new SessionQueue(db),
       gateway,
       history: new SessionHistory(db),
+      cleanup: { kick: () => (cleaning ? cleanup?.kick() : undefined) },
     });
+    // As the Hub does: a cleaned device serves whoever waits for one.
+    cleanup.on('cleaned', () => void sessions.dispatch().catch(() => undefined));
+    cleanup.start(50);
+    cleaning = true;
     health = new SelectorHealthService({
       db,
       audit: { record: async (e: any) => void audited.push(e) },
@@ -253,6 +266,10 @@ function page(release: 1 | 2 | 'empty' | 'canvas'): string {
   afterEach(async () => {
     await node?.crash();
     await automation?.close();
+    // After the last session has ended: nothing kicks a sweep once the tables are gone.
+    cleaning = false;
+    cleanup?.stop();
+    await cleanup?.idle();
     await gateway?.close();
     if (server) await new Promise((resolve) => server.close(resolve));
   });

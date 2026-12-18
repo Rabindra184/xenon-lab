@@ -21,6 +21,7 @@ import { LeasedSessionService } from '../../src/session/LeasedSessionService';
 import { SessionHistory } from '../../src/session/SessionHistory';
 import { SessionQueue } from '../../src/session/SessionQueue';
 import { CommandTimeline } from '../../src/automation/CommandTimeline';
+import { DeviceCleanupService } from '../../src/device/DeviceCleanupService';
 import {
   LATE_CRASH_MS,
   MAX_CRASHES_PER_SESSION,
@@ -55,6 +56,7 @@ const member = (orgId: string, scopes: Principal['scopes'] = 'all'): Principal =
   let db: any;
   let server: http.Server;
   let gateway: NodeGateway;
+  let cleanup: DeviceCleanupService | undefined;
   let automation: AutomationService;
   let crashes: SessionCrashService;
   let node: FakeNode;
@@ -75,8 +77,12 @@ const member = (orgId: string, scopes: Principal['scopes'] = 'all'): Principal =
     crashes = new SessionCrashService({ db, now: () => now });
     gateway = new NodeGateway({ db, enrollmentToken: 'enroll', ackTimeoutMs: 500, crashes });
     gateway.attach(server);
+    // Every ended lease is cleaned before the device is free again (ADR-0013), as in the Hub.
+    cleanup = new DeviceCleanupService({ db, gateway });
+    cleanup.start(100);
     const sessions = new LeasedSessionService({
       leases: new LeaseService(db),
+      cleanup,
       queue: new SessionQueue(db),
       gateway,
       history: new SessionHistory(db),
@@ -180,6 +186,9 @@ const member = (orgId: string, scopes: Principal['scopes'] = 'all'): Principal =
   });
 
   afterEach(async () => {
+    cleanup?.stop();
+    await cleanup?.idle();
+    cleanup = undefined;
     await other?.crash();
     other = null;
     await node?.crash();

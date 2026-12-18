@@ -14,6 +14,7 @@ import { Readable, Writable } from 'stream';
 import request from 'supertest';
 import { AutomationService } from '../../src/automation/AutomationService';
 import { CommandTimeline } from '../../src/automation/CommandTimeline';
+import { DeviceCleanupService } from '../../src/device/DeviceCleanupService';
 import { LeaseService } from '../../src/lease/LeaseService';
 import { NodeGateway } from '../../src/node-gateway/NodeGateway';
 import { makeWebDriverRouter } from '../../src/routers/webdriver.router';
@@ -139,6 +140,7 @@ async function collect(write: (out: Writable) => Promise<void>): Promise<Buffer>
     let db: any;
     let server: http.Server;
     let gateway: NodeGateway;
+    let cleanup: DeviceCleanupService | undefined;
     let automation: AutomationService;
     let failures: FailureAnalysis;
     let node: FakeNode;
@@ -152,6 +154,9 @@ async function collect(write: (out: Writable) => Promise<void>): Promise<Buffer>
       const port = (server.address() as AddressInfo).port;
       gateway = new NodeGateway({ db, enrollmentToken: 'enroll', ackTimeoutMs: 500 });
       gateway.attach(server);
+      // Every ended lease is cleaned before the device is free again (ADR-0013), as in the Hub.
+      cleanup = new DeviceCleanupService({ db, gateway });
+      cleanup.start(100);
       timeline = new CommandTimeline(db);
       const history = new SessionHistory(db);
       failures = new FailureAnalysis({ db, flushTimeline: () => timeline.flush() });
@@ -161,6 +166,7 @@ async function collect(write: (out: Writable) => Promise<void>): Promise<Buffer>
         gateway,
         sessions: new LeasedSessionService({
           leases: new LeaseService(db),
+          cleanup,
           queue: new SessionQueue(db),
           gateway,
           history,
@@ -228,6 +234,9 @@ async function collect(write: (out: Writable) => Promise<void>): Promise<Buffer>
     });
 
     afterEach(async () => {
+      cleanup?.stop();
+      await cleanup?.idle();
+      cleanup = undefined;
       await node?.crash();
       await automation?.close();
       await gateway?.close();

@@ -173,6 +173,12 @@ export class ArtifactStore {
     await this.client.send(new DeleteObjectCommand({ Bucket: this.config.bucket, Key: key }));
   }
 
+  /** Whether the bucket answers, for readiness: never creates it (an open route calls this). */
+  async bucketReachable(): Promise<boolean> {
+    await this.client.send(new HeadBucketCommand({ Bucket: this.config.bucket }));
+    return true;
+  }
+
   /** True when the bucket exists (after creating it, when configured to). */
   async checkBucket(): Promise<boolean> {
     try {

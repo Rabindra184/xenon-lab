@@ -14,7 +14,8 @@ import cors from 'cors';
 import helmet from 'helmet';
 import { createLogger, getDbClient } from '@xenon-device-management/core';
 import type { HubConfig } from './config';
-import { healthRouter } from './routers/health.router';
+import { makeHealthRouter } from './routers/health.router';
+import { Readiness } from './http/Readiness';
 import { parsesOwnBody } from './http/ownBody';
 import { bookingQuietMsFromEnv, QUIET_MS_DEFAULT } from './booking/window';
 import { refuseUnclaimedUpgrades } from './http/upgradeClaim';
@@ -487,8 +488,20 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
     events: { closeWhere: (...args) => liveEventsCloser?.(...args) ?? 0 },
   });
 
-  // ── Health (open, outside /xenon/api) ───
-  app.use('/xenon/health', healthRouter);
+  // ── Health (open, outside /xenon/api): live, and ready to take work ───
+  // Parts wired below that own a dependency add their own checks.
+  const readiness = new Readiness();
+  // Closing (a shutdown) stops listening at once, well before open connections end.
+  readiness.add('accepting', () => server.listening, { required: true });
+  readiness.add(
+    'database',
+    async () => {
+      await getDbClient().$queryRawUnsafe('SELECT 1');
+      return true;
+    },
+    { required: true },
+  );
+  app.use('/xenon/health', makeHealthRouter(readiness));
 
   // ── OAuth discovery for /xenon/mcp (RFC 9728, RFC 8414; ADR-0045), open, on the root ───
   const discovery =
@@ -513,6 +526,8 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       const opened = new ArtifactStore(storage);
       store = opened;
       closers.push(() => opened.close());
+      // Optional: the Hub runs without its store (downloads and uploads fail), so degraded only.
+      readiness.add('storage', () => opened.bucketReachable(), { required: false });
       // Not awaited: an unreachable store must not stop the Hub from starting.
       opened
         .checkBucket()
@@ -595,6 +610,8 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
   // Always on: the dashboard and every client read v1 only. Nodes enroll with an organisation's
   // single-use token; XENON_NODE_TOKEN only adds the shared one into the default organisation.
   {
+    // Not ready until the whole path is wired: a failed lazy import otherwise only logs.
+    const v1Wired = readiness.flag('api');
     try {
       const { getDbClient } = await import('@xenon-device-management/core');
       const { LeaseService } = await import('./lease/LeaseService');
@@ -1184,6 +1201,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
         void networkTunnels.close();
         void gateway.close();
       });
+      v1Wired(true);
       log.info('Node protocol v1 gateway listening on /ws/nodes');
     } catch (err: any) {
       log.warn('Node protocol v1 gateway not started: ' + err.message);

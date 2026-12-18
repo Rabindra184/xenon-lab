@@ -9,10 +9,10 @@ import { DeviceState } from '@xenon-device-management/core';
 import { AuditService } from '../../src/audit/AuditService';
 import { DEFAULT_ORG_ID } from '../../src/auth/principal';
 import { BookingSweeper } from '../../src/booking/BookingSweeper';
-import { DeviceCleanupService } from '../../src/device/DeviceCleanupService';
 import { DeviceSetService } from '../../src/device/DeviceSetService';
 import { LeaseService } from '../../src/lease/LeaseService';
 import { TeamService } from '../../src/teams/TeamService';
+import { cleanDevices } from '../support/cleanDevices';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
 
@@ -225,19 +225,8 @@ const QUIET = 15 * MIN;
     );
     await leases.release(test!.lease.id, test!.lease.fencingToken);
     expect(await stateOf(id)).to.equal(DeviceState.CLEANUP);
-    // A gateway whose Node does not run device.cleanup: the round gives the device back at once.
-    const cleanup = new DeviceCleanupService({
-      db,
-      gateway: {
-        isConnected: () => true,
-        supports: () => false,
-        sendCommand: async () => {
-          throw new Error('not sent');
-        },
-      } as any,
-    });
-    await cleanup.sweep();
-    await cleanup.idle();
+    // The Node cleans the device, which then comes back to the pool.
+    await cleanDevices(db);
     expect(await stateOf(id)).to.equal(DeviceState.AVAILABLE);
 
     expect((await sweeper.sweepOnce()).started).to.equal(1);

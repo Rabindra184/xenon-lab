@@ -220,14 +220,18 @@ export class DeviceCleanupService extends EventEmitter {
 
   private async ask(device: Claimed): Promise<Outcome> {
     const { nodeId } = device;
-    if (!nodeId) return { kind: 'clean', detail: 'no Node owns the device; nothing to clean' };
+    // Cleanup is never skipped (ADR-0013, amended): a device nothing can wipe is quarantined, with
+    // its round left open, so it is cleaned before anyone uses it again.
+    if (!nodeId) return { kind: 'failed', reason: 'no Node owns the device to clean it' };
     if (!this.gateway.isConnected(nodeId)) {
       return { kind: 'retry', reason: 'Node not connected', counts: false };
     }
     if (!this.gateway.supports(nodeId, CLEANUP_COMMAND)) {
-      // A Node downgraded mid-round: it cannot clean, and must not wedge the device.
-      log.warn(`Device ${device.udid}: its Node no longer runs ${CLEANUP_COMMAND}; skipped`);
-      return { kind: 'clean', detail: 'Node does not run cleanup' };
+      log.warn(`Device ${device.udid}: its Node does not run ${CLEANUP_COMMAND}; quarantined`);
+      return {
+        kind: 'failed',
+        reason: `its Node does not run ${CLEANUP_COMMAND}; upgrade the Node, then unquarantine`,
+      };
     }
     try {
       const result = await this.gateway.sendCommand(nodeId, {

@@ -490,7 +490,7 @@ none (MLT-001, XEN-130), but does not yet run a multi-device test on them (XEN-1
 | Id      | Feature                     | Pri | Status | Notes                                                                                                                                                                                                  |
 | ------- | --------------------------- | --- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | OPS-001 | Platform status dashboard   | P0  | 🟡     | the Lab page: Nodes, devices, queue, alerts (ADR-0033); the Hub's own dependencies ⬜                                                                                                                  |
-| OPS-002 | Health and readiness checks | P0  | 🟡     | `/xenon/health`                                                                                                                                                                                        |
+| OPS-002 | Health and readiness checks | P0  | ✅     | `/xenon/health/live`, `/ready` (database, wiring, storage)                                                                                                                                             |
 | OPS-003 | Metrics, logs, tracing      | P0  | 🟡     | Prometheus `/xenon/api/v1/metrics` (ADR-0033); session, lease and command spans, Node spans over OTLP when configured, opt-in OTLP logs, live events with heals, heal and recording metrics (ADR-0040) |
 | OPS-004 | Alerting                    | P1  | 🟡     | Node offline, device offline, queue stalled through webhooks and Slack (ADR-0033); email, paging ⬜                                                                                                    |
 | OPS-005 | Automated backup            | P1  | ✅     | `scripts/backup/xenon-backup.sh`: verified `pg_dump`, checksum, pruning, S3 copy, staleness metric; bucket by its own replication (ADR-0050)                                                           |
@@ -603,5 +603,5 @@ Counts are maintained by hand; recount when statuses change.
 | 15 IAM              | 16       | 8       | 5       | 3       |
 | 16 Security         | 18       | 7       | 6       | 5       |
 | 17 Analytics        | 14       | 4       | 2       | 8       |
-| 18 Operations       | 16       | 1       | 8       | 7       |
-| **Total**           | **338**  | **107** | **110** | **121** |
+| 18 Operations       | 16       | 2       | 7       | 7       |
+| **Total**           | **338**  | **108** | **109** | **121** |
