@@ -35,6 +35,11 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Fixed
 
+- **Selector Health counts right when the Hub's clock runs ahead of Postgres's.** Clean builds just
+  after a selector was marked fixed did not count towards verifying it, and the newest heals were
+  missing from the summary's current window. Marking fixed now uses Postgres's clock, as the finds
+  do, and a window that reaches today has no upper bound.
+
 - **The dashboard builds with Vite 6.4.6** (was 5.4.21). CVE-2026-140097 (remote code execution
   through Vite's `__vite-browser-external` module) has no 5.x fix and failed the dependency scan
   on every change. Vite is a build tool of `packages/hub/web` only, never in the Hub image; the

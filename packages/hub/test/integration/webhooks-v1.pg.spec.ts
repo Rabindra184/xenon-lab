@@ -17,6 +17,7 @@ import { WebhookEndpointService, WebhookError } from '../../src/webhooks/v1/Webh
 import { WebhookWorker } from '../../src/webhooks/v1/WebhookWorker';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
+import { withHubClockAhead } from '../support/hubClock';
 
 const ORG = DEFAULT_ORG_ID;
 const OTHER = 'org_other_webhooks';
@@ -55,30 +56,10 @@ interface Received {
   };
 
   const deliveries = (where: Record<string, unknown> = {}) =>
-    db.webhookEndpointDelivery.findMany({ where, orderBy: { createdAt: 'asc' } });
-  /**
-   * Runs `fn` with the Hub's wall clock `ms` ahead of the database's, as a Docker VM's clock
-   * that lags its host leaves it. The worker goes by Postgres's clock, so must its peers.
-   */
-  const withHubClockAhead = async <T>(ms: number, fn: () => Promise<T>): Promise<T> => {
-    const Real = Date;
-    class Ahead extends Real {
-      constructor(...args: any[]) {
-        if (args.length === 0) super(Real.now() + ms);
-        else super(...(args as [any]));
-      }
-      static now() {
-        return Real.now() + ms;
-      }
-    }
-    globalThis.Date = Ahead as DateConstructor;
-    try {
-      return await fn();
-    } finally {
-      globalThis.Date = Real;
-    }
-  };
-  /** Every waiting delivery due now, as if its retry time had come. */
+    db.webhookEndpointDelivery.findMany({
+      where,
+      orderBy: { createdAt: 'asc' },
+    }); /** Every waiting delivery due now, as if its retry time had come. */
   const makeDue = () =>
     db.$executeRawUnsafe(
       `UPDATE webhook_deliveries SET next_attempt_at = now() AT TIME ZONE 'utc' - interval '1 s'

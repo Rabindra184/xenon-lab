@@ -35,6 +35,7 @@ import { TeamVisibility } from '../../src/teams/TeamVisibility';
 import { FakeNode } from '../support/FakeNode';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
+import { withHubClockAhead } from '../support/hubClock';
 
 const API_KEY = 'heal-key';
 const BASIC = `Basic ${Buffer.from(`xenon:${API_KEY}`).toString('base64')}`;
@@ -879,6 +880,38 @@ function page(release: 1 | 2 | 'empty' | 'canvas'): string {
     state = await health.act(BOOTSTRAP_PRINCIPAL, key, 'unmute', null);
     expect(state!.status).to.equal('active');
     expect((await health.selectors('org_default', { tab: 'fix' })).total).to.equal(1);
+  });
+
+  it("counts clean builds and new heals whatever the Hub's clock says", async () => {
+    await start(false);
+    const key = { appId: 'com.app', strategy: 'id', selector: LOGIN_ID };
+    // A heal carries its Hub's clock: here a minute ahead of the database's.
+    await db.healingEvent.create({
+      data: {
+        ...key,
+        organizationId: 'org_default',
+        sessionId: 's1',
+        platform: 'android',
+        deviceUdid: 'pixel',
+        command: 'findElement',
+        healedStrategy: 'xpath',
+        healedSelector: '//x',
+        confidence: 0.9,
+        tier: 'Fuzzy XML',
+        durationMs: 120,
+        createdAt: new Date(Date.now() + 60_000),
+      },
+    });
+    const summary = await health.summary('org_default', { windowDays: 7 });
+    expect([summary.current.totalHeals, summary.current.byTier]).to.deep.equal([
+      1,
+      { 'Fuzzy XML': 1 },
+    ]);
+    expect(summary.prior.totalHeals).to.equal(0);
+
+    await withHubClockAhead(60_000, () => health.act(BOOTSTRAP_PRINCIPAL, key, 'mark_fixed', null));
+    await health.recordCleanFind('org_default', key, 'b1');
+    expect((await health.detail('org_default', key, {}))!.state).to.include({ cleanBuilds: 1 });
   });
 
   it("serves the plugin's routes: events, selector health, summary, list, detail, fingerprint, state", async () => {

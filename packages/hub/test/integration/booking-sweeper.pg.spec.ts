@@ -352,7 +352,7 @@ const QUIET = 15 * MIN;
     expect((await booking(b)).state).to.equal('delayed');
     await db.deviceBooking.update({
       where: { id: b },
-      data: { endsAt: new Date(Date.now() - 1_000) },
+      data: { endsAt: new Date(Date.now() - MIN) },
     });
     expect((await sweeper.sweepOnce()).missed).to.equal(1);
     const row = await booking(b);

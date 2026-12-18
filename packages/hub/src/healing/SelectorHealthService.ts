@@ -544,13 +544,15 @@ export class SelectorHealthService {
   async summary(orgId: string, options: { windowDays?: unknown }, hidden: Iterable<string> = []) {
     const windowDays = clampInt(options.windowDays, 1, 365, 30);
     const notOn = [...hidden];
+    // A window that reaches today has no upper bound: a heal carries its Hub's clock, which may run
+    // ahead of Postgres's.
     const period = async (fromDays: number, toDays: number) => {
       const [row]: any[] = await this.db.$queryRawUnsafe(
         `SELECT count(*)::int AS total, count(DISTINCT (app_id, strategy, selector))::int AS selectors,
            count(DISTINCT session_id)::int AS sessions, coalesce(sum(duration_ms), 0)::bigint AS spent
          FROM healing_events WHERE organization_id = $1
            AND created_at > now() - make_interval(days => $2::int)
-           AND created_at <= now() - make_interval(days => $3::int)
+           AND ($3::int = 0 OR created_at <= now() - make_interval(days => $3::int))
            AND device_udid <> ALL($4::text[])`,
         orgId,
         fromDays,
@@ -560,7 +562,7 @@ export class SelectorHealthService {
       const tiers: any[] = await this.db.$queryRawUnsafe(
         `SELECT tier, count(*)::int AS n FROM healing_events WHERE organization_id = $1
            AND created_at > now() - make_interval(days => $2::int)
-           AND created_at <= now() - make_interval(days => $3::int)
+           AND ($3::int = 0 OR created_at <= now() - make_interval(days => $3::int))
            AND device_udid <> ALL($4::text[]) GROUP BY tier`,
         orgId,
         fromDays,
@@ -1209,7 +1211,11 @@ export class SelectorHealthService {
               from,
             );
           }
-          const now = new Date();
+          // Postgres's clock, as `selector_finds.found_at`: a fix stamped by a Hub running ahead
+          // would not count the clean builds right after it.
+          const [{ now }]: { now: Date }[] = await tx.$queryRawUnsafe(
+            `SELECT now() AT TIME ZONE 'utc' AS now`,
+          );
           const data: Record<SelectorAction, any> = {
             mark_fixed: {
               status: 'pending',
