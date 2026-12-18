@@ -1,7 +1,7 @@
 # ADR-0013: Device cleanup after every lease
 
 Status: accepted, 2026-11-22; iOS app data, settings and reinstall from the app library added
-2026-11-25
+2026-11-25; cleanup made mandatory 2026-12-18 (see the last addendum)
 
 ## Context
 
@@ -30,9 +30,9 @@ Nodes in the field do not know a new command. The Rust Node fails to parse an un
 - A release that follows a failed, abandoned or withdrawn grant (`release(..., { cleanup: false })`)
   skips cleanup: the client never received the lease, so no session touched the device. A grant is
   withdrawn when its request is cancelled, or its claim returned to the queue, while it was served.
-- A device whose Node did not advertise `device.cleanup` keeps today's instant
-  `CLEANUP → AVAILABLE`, with a warning in the log. Old Nodes keep working and never wedge a device;
-  they also do not get secure reset, which the warning says.
+- ~~A device whose Node did not advertise `device.cleanup` keeps today's instant
+  `CLEANUP → AVAILABLE`, with a warning in the log.~~ Superseded 2026-12-18: every ended ownership
+  lease starts a round, and a device nothing can clean is quarantined (last addendum).
 - `DeviceCleanupService` (Hub) finishes rounds. Every 2 s, and at once when a session ends, it
   claims devices in `CLEANUP` whose `cleanup_not_before` has passed (`FOR UPDATE SKIP LOCKED`, so
   several Hub processes share the work), sets `cleanup_not_before` to the command timeout plus 30 s
@@ -63,7 +63,8 @@ cleared[] }`, or `error` with `device_unreachable`, `cleanup_failed`, `cleanup_t
 | `timeout` (accepted, no result in time)      | `CLEANUP_FAILED` → `QUARANTINED`                                                |
 | `rejected`, `not_acknowledged`               | stays `CLEANUP`; retried after 10 s; the 3rd such answer in a row quarantines   |
 | `node_offline`, `node_disconnected`          | stays pending; retried; the Node going away makes the device `DISCONNECTED`     |
-| Node no longer advertises `device.cleanup`   | `CLEANUP_SUCCEEDED` with a warning (as for an old Node)                         |
+| Node does not advertise `device.cleanup`     | `CLEANUP_FAILED` → `QUARANTINED` (amended 2026-12-18; was `CLEANUP_SUCCEEDED`)  |
+| Device has no Node                           | `CLEANUP_FAILED` → `QUARANTINED` (amended 2026-12-18; was `CLEANUP_SUCCEEDED`)  |
 
 Every completion is compare-and-set on `cleanup_id`, so a late answer from an earlier round
 changes nothing. A device only reaches `AVAILABLE` from a round on a definite `ok`.
@@ -506,3 +507,27 @@ Checked on an iPhone with the plugin suite: each session's end stopped the app, 
 `noReset` session started it fresh.
 
 An app the test sent to the background without naming its bundle id is not stopped.
+
+## Addendum, 2026-12-18: cleanup is mandatory
+
+A device used to go back to the pool unwiped when its Node did not advertise `device.cleanup`
+(an old Node, or one downgraded mid-round), and as "nothing to clean" when it had no Node. Either
+way the next tenant, possibly of another team, got the previous session's apps and data. In a
+shared pool that is the isolation failure this ADR exists to prevent, and every Rust Node since
+this ADR advertises the command, so the compatibility it bought is no longer worth the hole.
+
+- `LeaseService.freeDeviceTx` starts a round for every ended ownership lease (`cleanup` not
+  `false`), whatever the Node advertises. It no longer reads the Node's commands at all.
+- `DeviceCleanupService` decides, in one place: a device with no Node, or whose connected Node
+  does not advertise `device.cleanup`, is a failed cleanup: `CLEANUP_FAILED` → `QUARANTINED`
+  with reason `cleanup failed: its Node does not run device.cleanup; upgrade the Node, then
+unquarantine`. The round stays open (`cleanup_id` kept), so unquarantining sends the device
+  through `CLEANUP` again, and it is only returned once an upgraded Node has cleaned it.
+- A grant the client never received (`release(..., { cleanup: false })`) still skips cleanup.
+- No setting turns this off. A Hub upgraded ahead of an old Node quarantines that Node's devices
+  after their first lease; upgrade Nodes before or with the Hub.
+- Known limit: a device now comes free when its round finishes, not inside the release. A
+  dispatch pass already under way (the one `end()` starts) can have passed a higher-priority
+  request while the device was still in `CLEANUP` and grant it to a request further down the
+  line. The same could already happen to any device freed mid-pass; a real cleanup takes seconds
+  and a pass milliseconds, so it is rare. The `cleaned` dispatch serves the line in order.

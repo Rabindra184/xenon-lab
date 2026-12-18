@@ -22,6 +22,7 @@ import {
   mergeCapabilities,
 } from '../../src/automation/AutomationService';
 import { LeaseService } from '../../src/lease/LeaseService';
+import { DeviceCleanupService } from '../../src/device/DeviceCleanupService';
 import { NodeGateway } from '../../src/node-gateway/NodeGateway';
 import { makeWebDriverRouter } from '../../src/routers/webdriver.router';
 import { PrincipalResolver } from '../../src/auth/PrincipalResolver';
@@ -61,10 +62,18 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     let keyLives = true;
     let publicUrl: string | null = null;
     let leasedSessions: LeasedSessionService;
+    // Every ended session's device is cleaned before it is free again (ADR-0013).
+    let cleanup: DeviceCleanupService | undefined;
+    // Off once a test ends: a session ended late must not sweep tables a later test dropped.
+    let cleaning = false;
 
     const wd = () => request(server);
-    const stateOf = async (udid: string) =>
-      (await db.device.findFirst({ where: { udid } })).lifecycleState;
+    const stateOf = async (udid: string) => {
+      // Finish any cleanup round first: a device is only back once its Node has wiped it.
+      await cleanup?.sweep();
+      await cleanup?.idle();
+      return (await db.device.findFirst({ where: { udid } })).lifecycleState;
+    };
     const commandsOf = (type: string) => node.commands.filter((c) => c.command_type === type);
 
     async function start(
@@ -78,12 +87,19 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       gateway = new NodeGateway({ db, enrollmentToken: 'enroll', ackTimeoutMs: 500 });
       gateway.attach(server);
       const leases = new LeaseService(db);
+      cleanup?.stop(); // a test that starts twice keeps one sweeping service, not two
+      cleanup = new DeviceCleanupService({ db, gateway, retryDelayMs: 50 });
       const sessions = new LeasedSessionService({
         leases,
         queue: new SessionQueue(db),
         gateway,
         history: new SessionHistory(db),
+        cleanup: { kick: () => (cleaning ? cleanup?.kick() : undefined) },
       });
+      // As the Hub does: a cleaned device serves whoever waits for one.
+      cleanup.on('cleaned', () => void sessions.dispatch().catch(() => undefined));
+      cleanup.start(50);
+      cleaning = true;
       timeline = new CommandTimeline(db);
       leasedSessions = sessions;
       automation = new AutomationService({
@@ -146,6 +162,10 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     afterEach(async () => {
       await node?.crash();
       await automation?.close();
+      // After the last session has ended: nothing kicks a sweep once the tables are gone.
+      cleaning = false;
+      cleanup?.stop();
+      await cleanup?.idle();
       await gateway?.close();
       if (server) await new Promise((resolve) => server.close(resolve));
     });

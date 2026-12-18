@@ -258,9 +258,14 @@ function copyUpToPrevious(): string {
         .delete(`/xenon/api/v1/sessions/${created.body.sessionId}`)
         .set(asKey)
         .expect(204);
-      // Back to alice's reservation between her sessions.
-      const device = await db.device.findFirst({ where: { id: 'dev-reserved' } });
-      expect(device.lifecycleState).to.equal('RESERVED');
+      // Back to alice's reservation between her sessions, once the Hub has had it wiped
+      // (ADR-0013): CLEANUP until then, never the general pool.
+      let state = (await db.device.findFirst({ where: { id: 'dev-reserved' } })).lifecycleState;
+      for (let i = 0; i < 100 && state === 'CLEANUP'; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        state = (await db.device.findFirst({ where: { id: 'dev-reserved' } })).lifecycleState;
+      }
+      expect(state).to.equal('RESERVED');
     });
   },
 );

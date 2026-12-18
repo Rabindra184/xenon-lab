@@ -1530,10 +1530,10 @@ export class LeaseService {
   /**
    * Update a device's lifecycle state after one of its leases ended.
    *
-   * An ended ownership lease on a device whose Node runs `device.cleanup` starts a cleanup round
-   * (ADR-0013): `cleanup_id` is stamped and the device stays in CLEANUP until
-   * DeviceCleanupService has the Node's answer, which waits for the device to be connected if it
-   * was unplugged meanwhile. A Node that does not run cleanup gets the device back at once.
+   * Every ended ownership lease starts a cleanup round (ADR-0013): `cleanup_id` is stamped and
+   * the device stays in CLEANUP until DeviceCleanupService has the Node's answer, which waits for
+   * the device to be connected if it was unplugged meanwhile. Whether the Node can clean at all is
+   * that service's to decide, in one place: a device is never returned unwiped from here.
    */
   private async freeDeviceTx(
     tx: LeaseTx,
@@ -1542,13 +1542,8 @@ export class LeaseService {
     why: Omit<DeviceCause, 'event'> & { cleanup?: boolean },
   ): Promise<void> {
     const { cleanup = true, ...cause } = why;
-    const rows = await tx.$queryRawUnsafe<
-      { lifecycleState: string; udid: string; nodeCleans: boolean | null }[]
-    >(
-      `SELECT d.lifecycle_state AS "lifecycleState", d.udid,
-              (SELECT '${CLEANUP_COMMAND}' = ANY(n.supported_commands)
-                 FROM nodes n WHERE n.id = d.node_id) AS "nodeCleans"
-         FROM "Device" d WHERE d.id = $1 FOR UPDATE OF d`,
+    const rows = await tx.$queryRawUnsafe<{ lifecycleState: string }[]>(
+      `SELECT lifecycle_state AS "lifecycleState" FROM "Device" WHERE id = $1 FOR UPDATE`,
       deviceId,
     );
     const before = rows[0]?.lifecycleState as DeviceState | undefined;
@@ -1562,12 +1557,7 @@ export class LeaseService {
       if (state !== DeviceState.RESERVED) return;
       state = transition(state, DeviceEvent.RELEASE);
     } else {
-      wipe = cleanup && rows[0].nodeCleans === true;
-      if (cleanup && !wipe) {
-        log.warn(
-          `Device ${rows[0].udid}: its Node does not run device.cleanup; returned without cleanup`,
-        );
-      }
+      wipe = cleanup;
       // A device in any other state (an operator took it meanwhile) keeps it.
       if (state !== DeviceState.RESERVED && canTransition(state, DeviceEvent.RELEASE)) {
         state = transition(state, DeviceEvent.RELEASE);
@@ -1583,15 +1573,7 @@ export class LeaseService {
     } else if (state === DeviceState.RESERVED && kind === OWNERSHIP) {
       event = `${DeviceEvent.RELEASE}+${DeviceEvent.CLEANUP_SUCCEEDED}+${DeviceEvent.RESERVE}`;
     }
-    await deviceCauseTx(tx, {
-      ...cause,
-      event,
-      // Said in the history, as in the log: this device went back without being wiped.
-      reason:
-        kind === OWNERSHIP && cleanup && !wipe
-          ? `${cause.reason ?? 'released'}; Node does not run cleanup`
-          : cause.reason,
-    });
+    await deviceCauseTx(tx, { ...cause, event });
     await tx.$queryRawUnsafe(
       `UPDATE "Device"
           SET lifecycle_state = $2,

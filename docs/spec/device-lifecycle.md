@@ -49,18 +49,18 @@ Any other combination is refused (`InvalidDeviceTransitionError`); the HTTP surf
 
 ## Who drives which event
 
-| Trigger                                    | Component                               | Events                                                                                                                                                 |
-| ------------------------------------------ | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| First inventory report of a device         | `DeviceRegistry`                        | `REGISTER`, and `READY` if it is ready (later reports only change the connection state)                                                                |
-| Grant                                      | `LeaseService.acquire`, `acquireGroup`  | `LEASE` (a group: every member's device in one transaction, or none; ADR-0022)                                                                         |
-| Reservation                                | `LeaseService.reserve`                  | `RESERVE`                                                                                                                                              |
-| Ownership lease ends                       | `LeaseService`                          | `RELEASE`; and at once `CLEANUP_SUCCEEDED` (then `RESERVE` if still reserved) only for a Node without `device.cleanup` or a grant the client never got |
-| One lease of a group ends                  | `LeaseService`                          | the same for every device of the group, in the same transaction (release) or the next sweep (expiry)                                                   |
-| Node answers `device.cleanup`              | `DeviceCleanupService`                  | `CLEANUP_SUCCEEDED` (then `RESERVE` if still reserved), or `CLEANUP_FAILED`                                                                            |
-| Cleanup sweep finds a wipe owed            | `DeviceCleanupService`                  | AVAILABLE or RESERVED with `cleanup_id` set → `CLEANUP_REQUIRED` (a restore marks every device, ADR-0050)                                              |
-| Reservation ends                           | `LeaseService`                          | RESERVED → `RELEASE`; no change if the owner's session is running                                                                                      |
-| Operator                                   | `DeviceAdminService`                    | `ENTER/EXIT_MAINTENANCE`, `QUARANTINE`, `UNQUARANTINE`; then `CLEANUP_REQUIRED` while a wipe is owed                                                   |
-| 3 consecutive grants failing on the device | `DeviceAdminService.recordGrantFailure` | `QUARANTINE`                                                                                                                                           |
+| Trigger                                    | Component                               | Events                                                                                                              |
+| ------------------------------------------ | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| First inventory report of a device         | `DeviceRegistry`                        | `REGISTER`, and `READY` if it is ready (later reports only change the connection state)                             |
+| Grant                                      | `LeaseService.acquire`, `acquireGroup`  | `LEASE` (a group: every member's device in one transaction, or none; ADR-0022)                                      |
+| Reservation                                | `LeaseService.reserve`                  | `RESERVE`                                                                                                           |
+| Ownership lease ends                       | `LeaseService`                          | `RELEASE`; and at once `CLEANUP_SUCCEEDED` (then `RESERVE` if still reserved) only for a grant the client never got |
+| One lease of a group ends                  | `LeaseService`                          | the same for every device of the group, in the same transaction (release) or the next sweep (expiry)                |
+| Node answers `device.cleanup`              | `DeviceCleanupService`                  | `CLEANUP_SUCCEEDED` (then `RESERVE` if still reserved), or `CLEANUP_FAILED`                                         |
+| Cleanup sweep finds a wipe owed            | `DeviceCleanupService`                  | AVAILABLE or RESERVED with `cleanup_id` set → `CLEANUP_REQUIRED` (a restore marks every device, ADR-0050)           |
+| Reservation ends                           | `LeaseService`                          | RESERVED → `RELEASE`; no change if the owner's session is running                                                   |
+| Operator                                   | `DeviceAdminService`                    | `ENTER/EXIT_MAINTENANCE`, `QUARANTINE`, `UNQUARANTINE`; then `CLEANUP_REQUIRED` while a wipe is owed                |
+| 3 consecutive grants failing on the device | `DeviceAdminService.recordGrantFailure` | `QUARANTINE`                                                                                                        |
 
 Leaving maintenance or quarantine goes to `AVAILABLE`, or to `CLEANUP` while a cleanup is owed. It
 is used only once its Node also reports it `CONNECTED`.
@@ -80,14 +80,15 @@ is used only once its Node also reports it `CONNECTED`.
 5. **Only device faults count toward quarantine.** A grant error the Node reports after trying the
    device (`failed`) counts; an offline, silent, timed-out or refusing Node does not. A successful
    grant resets the count.
-6. **Every ended ownership lease is followed by a cleanup** (ADR-0013) when the device's Node lists
-   `device.cleanup` in `supported_commands`. `LeaseService` stamps `cleanup_id` and leaves the device
+6. **Every ended ownership lease is followed by a cleanup** (ADR-0013). `LeaseService` stamps `cleanup_id` and leaves the device
    in `CLEANUP`; `DeviceCleanupService` sends `device.cleanup` and records the answer: `ok` →
    `AVAILABLE` (or `RESERVED`), a reported failure or a timeout → `QUARANTINED`, three refusals or
    unacknowledged sends in a row → `QUARANTINED`. `cleanup_id` stays set until a cleanup succeeds,
    whatever happens to the device meanwhile, and a recovering device with it set goes to `CLEANUP`,
-   never straight to `AVAILABLE`; `acquire`/`reserve` skip such devices too. A Node without the
-   command, and a grant the client never received, return the device at once (logged). Cleanup
+   never straight to `AVAILABLE`; `acquire`/`reserve` skip such devices too. A grant the client
+   never received returns the device at once. A device whose Node does not list `device.cleanup`
+   in `supported_commands`, or that has no Node, is `QUARANTINED` (`cleanup failed: ...`) with
+   its round open, so it comes back only through a cleanup by an upgraded Node. Cleanup
    commands go only to `CONNECTED` devices; a device that comes back `CONNECTED` while in `CLEANUP`
    starts a new round (fresh `cleanup_id`), and a failure answered after the device went away keeps
    the round open rather than quarantining it.

@@ -6,6 +6,7 @@ import { expect } from 'chai';
 import { once } from 'events';
 import http from 'http';
 import type { AddressInfo } from 'net';
+import { DeviceCleanupService } from '../../src/device/DeviceCleanupService';
 import { LeaseService } from '../../src/lease/LeaseService';
 import { NodeGateway } from '../../src/node-gateway/NodeGateway';
 import { LeasedSessionService } from '../../src/session/LeasedSessionService';
@@ -38,6 +39,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   let gateway: NodeGateway;
   let node: FakeNode;
   let sessions: LeasedSessionService;
+  let cleanup: DeviceCleanupService;
   const services: LeasedSessionService[] = [];
 
   /** A separate service instance on the same database, as a second Hub process would be. */
@@ -47,10 +49,29 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       queue: new SessionQueue(db),
       gateway,
       commandTimeoutMs: 1_000,
+      // Rounds finish only in cleaned(): a device freed in the middle of the end's own dispatch
+      // pass would go to whichever request that pass had reached, not the first in line.
+      cleanup: { kick: () => undefined },
       ...options,
+    });
+    // As the Hub does: a cleaned device is free again, so serve whoever waits for one.
+    cleanup.on('cleaned', () => {
+      dispatching.add(service.dispatch().catch(() => undefined));
     });
     services.push(service);
     return service;
+  }
+
+  const dispatching = new Set<Promise<unknown>>();
+
+  /** Finish the cleanup rounds ended leases opened (ADR-0013), then serve the queue. */
+  async function cleaned(): Promise<void> {
+    await cleanup.sweep();
+    await cleanup.idle();
+    // The dispatches the 'cleaned' listener started, so none is still claiming a request.
+    await Promise.all([...dispatching]);
+    dispatching.clear();
+    await sessions.dispatch();
   }
 
   async function report(udids: string[], platform: 'android' | 'ios' = 'android'): Promise<void> {
@@ -80,6 +101,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     const port = (server.address() as AddressInfo).port;
     gateway = new NodeGateway({ db, enrollmentToken: 'enroll', ackTimeoutMs: 300 });
     gateway.attach(server);
+    cleanup = new DeviceCleanupService({ db, gateway });
     node = new FakeNode(`ws://127.0.0.1:${port}/ws/nodes`);
     await node.connect({ name: 'mac-1', enrollmentToken: 'enroll' });
     sessions = newService();
@@ -87,6 +109,9 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
   afterEach(async () => {
     for (const service of services.splice(0)) service.stop();
+    cleanup.stop();
+    await cleanup.idle();
+    cleanup.removeAllListeners();
     await node.crash();
     await gateway.close();
     await new Promise((resolve) => server.close(resolve));
@@ -105,12 +130,14 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     expect([second.position, third.position]).to.deep.equal([0, 1]);
 
     await sessions.end(first.sessionId, ORG);
+    await cleaned();
     const served = (await sessions.get(second.sessionId, ORG)) as AllocatedSession;
     expect(served.status).to.equal('ALLOCATED');
     expect(BigInt(served.fencingToken) > BigInt(first.fencingToken)).to.equal(true);
     expect(await sessions.get(third.sessionId, ORG)).to.include({ status: 'QUEUED', position: 0 });
 
     await sessions.end(second.sessionId, ORG);
+    await cleaned();
     expect(await statusOf(third.sessionId)).to.equal('ALLOCATED');
   });
 
@@ -121,6 +148,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     const urgent = (await sessions.create(ME, ANDROID, { priority: 10 })) as QueuedSession;
     expect(urgent.position).to.equal(0);
     await sessions.end(holder.sessionId, ORG);
+    await cleaned();
     expect(await statusOf(urgent.sessionId)).to.equal('ALLOCATED');
     expect(await statusOf(normal.sessionId)).to.equal('QUEUED');
   });
@@ -171,7 +199,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     await report(['a']);
     const holder = await sessions.create(ME, ANDROID);
     const started = Date.now();
-    setTimeout(() => void sessions.end(holder.sessionId, ORG), 200);
+    setTimeout(() => void sessions.end(holder.sessionId, ORG).then(() => cleaned()), 200);
     const waited = await sessions.create(ME, ANDROID, { waitMs: 5_000 });
     expect(waited.status).to.equal('ALLOCATED');
     expect(Date.now() - started).to.be.within(150, 2_000);
@@ -194,6 +222,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     await sessions.dispatch();
     expect(await statusOf(retried.sessionId)).to.equal('ALLOCATED');
     await sessions.end(retried.sessionId, ORG);
+    await cleaned();
 
     node.behaviour = 'reject';
     const doomed = await sessions.create(ME, ANDROID);
@@ -289,6 +318,9 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     await sleep(350);
     await sessions.dispatch();
     expect(await sessions.get(shortLived.sessionId, ORG)).to.include({ status: 'EXPIRED' });
+    // The expired lease's device is wiped before the next request gets it.
+    expect(await statusOf(waiting.sessionId)).to.equal('QUEUED');
+    await cleaned();
     expect(await statusOf(waiting.sessionId)).to.equal('ALLOCATED');
   });
 

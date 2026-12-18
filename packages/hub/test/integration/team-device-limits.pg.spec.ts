@@ -17,6 +17,7 @@ import { ReservationManager } from '../../src/reservation/ReservationManager';
 import { GroupRequestError, LeasedSessionService } from '../../src/session/LeasedSessionService';
 import { SessionQueue } from '../../src/session/SessionQueue';
 import { TeamService } from '../../src/teams/TeamService';
+import { cleanDevices } from '../support/cleanDevices';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
 
@@ -457,6 +458,8 @@ async function refusal<T extends Error>(
       expect(second.status).to.equal('QUEUED');
       expect(await db.deviceLease.count({ where: { state: 'ACTIVE' } })).to.equal(1);
       await sessions.end(first.sessionId, ORG);
+      // The device is wiped before it is served again (ADR-0013).
+      await cleanDevices(db);
       await sessions.dispatch();
       const served: any = await sessions.get(second.sessionId, ORG);
       expect(served.status).to.equal('ALLOCATED');

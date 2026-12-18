@@ -203,18 +203,14 @@ export class WebhookEndpointService {
       // empty, so no event from while it was off is ever sent late. A claim still in flight
       // ends as failed when it comes back (WebhookWorker).
       if ((active === false && row.active) || (active === true && !row.active)) {
-        await tx.webhookEndpointDelivery.updateMany({
-          where: {
-            endpointId: row.id,
-            OR: [{ status: 'pending' }, { status: 'sending', claimedUntil: { lte: new Date() } }],
-          },
-          data: {
-            status: 'failed',
-            error: 'endpoint_disabled',
-            claimToken: null,
-            claimedUntil: null,
-          },
-        });
+        // A claim has run out by Postgres's clock, the one the worker sets it by.
+        await tx.$executeRaw`
+          UPDATE webhook_deliveries
+             SET status = 'failed', error = 'endpoint_disabled',
+                 claim_token = NULL, claimed_until = NULL
+           WHERE endpoint_id = ${row.id}
+             AND (status = 'pending'
+                  OR (status = 'sending' AND claimed_until <= (now() AT TIME ZONE 'utc')))`;
       }
       return next;
     });
@@ -341,17 +337,13 @@ export class WebhookEndpointService {
     if (!row.active) {
       throw new WebhookError(409, 'webhook_off', 'turn the webhook on before sending again');
     }
-    const { count } = await this.db.webhookEndpointDelivery.updateMany({
-      where: { id: delivery.id, status: { in: ['delivered', 'failed'] } },
-      data: {
-        status: 'pending',
-        attempts: 0,
-        nextAttemptAt: new Date(),
-        error: null,
-        responseStatus: null,
-        deliveredAt: null,
-      },
-    });
+    // Due by Postgres's clock, the one the worker claims by (WebhookWorker); the Hub's own
+    // clock may run ahead of the database's and leave the delivery not yet due.
+    const count: number = await this.db.$executeRaw`
+      UPDATE webhook_deliveries
+         SET status = 'pending', attempts = 0, next_attempt_at = (now() AT TIME ZONE 'utc'),
+             error = NULL, response_status = NULL, delivered_at = NULL
+       WHERE id = ${delivery.id} AND status IN ('delivered', 'failed')`;
     if (count === 0) throw new WebhookError(409, 'already_queued', 'the delivery is still queued');
     await this.options.audit?.record({
       orgId,

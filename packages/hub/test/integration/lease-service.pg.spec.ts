@@ -11,6 +11,7 @@ import { expect } from 'chai';
 import { DeviceState } from '@xenon-device-management/core';
 import { LeaseNotHeldError, LeaseService } from '../../src/lease/LeaseService';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
+import { cleanDevices } from '../support/cleanDevices';
 import type { TestDb } from '../support/testDb';
 import { DEFAULT_ORG_ID } from '../../src/auth/principal';
 
@@ -31,6 +32,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       data: {
         udid,
         host: 'node-a',
+        nodeId: 'node-a',
         platform: 'android',
         sdk: '14',
         lifecycleState: DeviceState.AVAILABLE,
@@ -162,6 +164,9 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
     expect(await leases.release(lease.id, lease.fencingToken)).to.equal(true);
     expect(await leases.release(lease.id, lease.fencingToken)).to.equal(false);
+    // Never back in the pool before it is wiped (ADR-0013).
+    expect(await stateOf(id)).to.equal(DeviceState.CLEANUP);
+    await cleanDevices(db);
     expect(await stateOf(id)).to.equal(DeviceState.AVAILABLE);
     expect(await leases.isCurrent(id, lease.fencingToken)).to.equal(false);
   });
@@ -183,7 +188,13 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       .lease;
     await sleep(400);
 
-    // No sweep has run: acquiring expires the overdue lease itself.
+    // No sweep has run: acquiring expires the overdue lease itself, and the device it frees
+    // waits for its cleanup before anyone gets it.
+    expect(
+      await leases.acquire({ organizationId: ORG, owner: owner('new'), ttlMs: 60_000 }),
+    ).to.equal(null);
+    expect(await stateOf(id)).to.equal(DeviceState.CLEANUP);
+    await cleanDevices(db);
     const fresh = (await leases.acquire({
       organizationId: ORG,
       owner: owner('new'),
@@ -211,13 +222,15 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     await sleep(400);
     expect(await leases.expireDue()).to.equal(1);
     expect(await leases.expireDue()).to.equal(0);
+    expect(await stateOf(a)).to.equal(DeviceState.CLEANUP);
+    await cleanDevices(db);
     expect(await stateOf(a)).to.equal(DeviceState.AVAILABLE);
     expect(await stateOf(b)).to.equal(DeviceState.LEASED);
     const expired = await db.deviceLease.findFirst({ where: { deviceId: a } });
     expect(expired.state).to.equal('EXPIRED');
   });
 
-  it('frees a device unplugged during its lease, but never grants it while unplugged', async () => {
+  it('cleans a device unplugged during its lease once it is back, never granting it meanwhile', async () => {
     const id = await addDevice('d1');
     const { lease } = (await leases.acquire({
       organizationId: ORG,
@@ -226,7 +239,9 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     }))!;
     await db.device.update({ where: { id }, data: { connectionState: 'DISCONNECTED' } });
     await leases.release(lease.id, lease.fencingToken);
-    expect(await stateOf(id)).to.equal(DeviceState.AVAILABLE);
+    // Only connected devices are cleaned: it waits in CLEANUP, its round open.
+    await cleanDevices(db);
+    expect(await stateOf(id)).to.equal(DeviceState.CLEANUP);
     expect(
       await leases.acquire({ organizationId: ORG, owner: owner('s2'), ttlMs: 60_000 }),
     ).to.equal(null);

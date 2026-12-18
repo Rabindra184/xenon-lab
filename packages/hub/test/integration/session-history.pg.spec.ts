@@ -12,6 +12,7 @@ import {
 import { SessionHistory } from '../../src/session/SessionHistory';
 import { SessionQueue } from '../../src/session/SessionQueue';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
+import { cleanDevices } from '../support/cleanDevices';
 import type { TestDb } from '../support/testDb';
 import { DEFAULT_ORG_ID, type Principal } from '../../src/auth/principal';
 
@@ -285,6 +286,8 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       expect(await db.session.findUnique({ where: { id: ended.sessionId } })).to.include({
         status: 'failed',
       });
+      // Its device is wiped before the next session gets it (ADR-0013).
+      await cleanDevices(db);
 
       const orphan = await sessions.create(
         ME_BY_COOKIE,
@@ -295,6 +298,9 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       expect(await restartedHub().recoverOrphans()).to.equal(1);
       expect(failed).to.deep.equal([]);
 
+      // The orphan's expired lease ends, and its device is wiped, before the next session.
+      await new LeaseService(db).expireDue();
+      await cleanDevices(db);
       // A failed test session is still analysed.
       const test = await sessions.create(ME, { platformName: 'Android' });
       await sessions.end(test.sessionId, ORG, 'assertion failed', 'failed');

@@ -7,6 +7,7 @@ import { once } from 'events';
 import http from 'http';
 import type { AddressInfo } from 'net';
 import { DEFAULT_ORG_ID } from '../../src/auth/principal';
+import { DeviceCleanupService } from '../../src/device/DeviceCleanupService';
 import { LeaseService } from '../../src/lease/LeaseService';
 import { SdkLeaseError, SdkLeaseService } from '../../src/lease/SdkLeaseService';
 import { NodeGateway } from '../../src/node-gateway/NodeGateway';
@@ -62,6 +63,12 @@ const ANDROID = { platformName: 'Android' };
     const stored = async (id: string): Promise<Record<string, unknown>> =>
       (await db.sessionRequest.findUnique({ where: { id } })).capabilities;
     const leasesOn = (deviceId: string) => db.deviceLease.count({ where: { deviceId } });
+    /** Finish the cleanup rounds ended sessions opened, through the Node (ADR-0013). */
+    async function clean(): Promise<void> {
+      const cleanup = new DeviceCleanupService({ db, gateway });
+      await cleanup.sweep();
+      await cleanup.idle();
+    }
 
     before(() => {
       testDb = createTestDb('session_library_app_test');
@@ -174,6 +181,7 @@ const ANDROID = { platformName: 'Android' };
       // A restarted Hub knows the restriction from the stored request alone.
       const afterRestart = newService();
       await afterRestart.end(holder.sessionId, ORG);
+      await clean();
       await afterRestart.dispatch();
       const served = (await afterRestart.get(waiting.sessionId, ORG)) as AllocatedSession;
       expect(served.status).to.equal('ALLOCATED');

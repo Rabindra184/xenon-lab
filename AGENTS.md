@@ -300,8 +300,9 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
 - **Cleanup** (ADR-0013): every ended ownership lease leaves the device in `CLEANUP` with
   `cleanup_id` set; `DeviceCleanupService` sends `device.cleanup` to the Node and moves it to
   `AVAILABLE` on success, `QUARANTINED` on failure or timeout. `cleanup_id` stays set until a cleanup
-  succeeds, so an unplugged or unquarantined device comes back through `CLEANUP`. Nodes that do not
-  list `device.cleanup` in `node.hello` `supported_commands` get the device back at once. During a
+  succeeds, so an unplugged or unquarantined device comes back through `CLEANUP`. A device whose Node
+  does not list `device.cleanup` (or has no Node) is quarantined, never returned unwiped
+  (ADR-0013, amended 2026-12-18). During a
   round a Node may ask for an app-library build to reinstall an iPhone app whose data it cannot
   clear in place (`app.reinstall_request`, `apps/CleanupReinstall.ts`); the Hub answers only for the
   cleaning device's organisation and exact version.

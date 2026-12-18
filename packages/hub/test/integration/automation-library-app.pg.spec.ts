@@ -30,6 +30,7 @@ import type { Principal } from '../../src/auth/principal';
 import { PrincipalResolver } from '../../src/auth/PrincipalResolver';
 import { StreamTokens } from '../../src/auth/StreamTokens';
 import { DeviceAdminService } from '../../src/device/DeviceAdminService';
+import { DeviceCleanupService } from '../../src/device/DeviceCleanupService';
 import { LeaseService } from '../../src/lease/LeaseService';
 import { NodeGateway } from '../../src/node-gateway/NodeGateway';
 import { LeasedSessionService } from '../../src/session/LeasedSessionService';
@@ -98,11 +99,19 @@ const engineer = (extra: Partial<Principal> = {}): Principal => ({
     let library: AppLibraryService;
     let node: FakeNode;
     let thresholdsKept: string[] = [];
+    // Every ended session's device is cleaned before it is free again (ADR-0013).
+    let cleanup: DeviceCleanupService | undefined;
+    // Off once a test ends: a session ended late must not sweep tables a later test dropped.
+    let cleaning = false;
 
     const commandsOf = (type: string) => node.commands.filter((c) => c.command_type === type);
     const startOf = () => commandsOf('automation.start').at(-1)!;
-    const stateOf = async (udid: string) =>
-      (await db.device.findFirst({ where: { udid } })).lifecycleState;
+    const stateOf = async (udid: string) => {
+      // Finish any cleanup round first: a device is only back once its Node has wiped it.
+      await cleanup?.sweep();
+      await cleanup?.idle();
+      return (await db.device.findFirst({ where: { udid } })).lifecycleState;
+    };
     const body = (reply: { body: string }) => JSON.parse(reply.body);
     const appiumCreates = () =>
       node.tunnelRequests.filter((r) => r.method === 'POST' && r.path === '/session');
@@ -160,6 +169,8 @@ const engineer = (extra: Partial<Principal> = {}): Principal => ({
       gateway.attach(server);
       const audit = new AuditService(db);
       leases = new LeaseService(db);
+      cleanup?.stop(); // a test that starts twice keeps one sweeping service, not two
+      cleanup = new DeviceCleanupService({ db, gateway, retryDelayMs: 50 });
       sessions = new LeasedSessionService({
         leases,
         queue: new SessionQueue(db),
@@ -168,7 +179,13 @@ const engineer = (extra: Partial<Principal> = {}): Principal => ({
         // A failed start must never count towards quarantine: one failure would show it here.
         deviceAdmin: new DeviceAdminService(db, { quarantineAfterFailures: 1 }),
         audit,
+        cleanup: { kick: () => (cleaning ? cleanup?.kick() : undefined) },
       });
+      // As the Hub does: a cleaned device serves whoever waits for one.
+      const served = sessions;
+      cleanup.on('cleaned', () => void served.dispatch().catch(() => undefined));
+      cleanup.start(50);
+      cleaning = true;
       timeline = new CommandTimeline(db);
       automation = new AutomationService({
         db,
@@ -300,6 +317,10 @@ const engineer = (extra: Partial<Principal> = {}): Principal => ({
     afterEach(async () => {
       await node?.crash();
       await automation?.close();
+      // After the last session has ended: nothing kicks a sweep once the tables are gone.
+      cleaning = false;
+      cleanup?.stop();
+      await cleanup?.idle();
       await gateway?.close();
       if (server) await new Promise((resolve) => server.close(resolve));
     });
@@ -637,8 +658,8 @@ const engineer = (extra: Partial<Principal> = {}): Principal => ({
         await endedNotStarted('library_app_failed', sessionId);
         await timeline.flush();
         noLeak('timeline', JSON.stringify(await db.sessionCommand.findMany()), url);
+        expect(await stateOf('pixel')).to.equal(DeviceState.AVAILABLE);
         const device = await db.device.findFirst({ where: { udid: 'pixel' } });
-        expect(device.lifecycleState).to.equal(DeviceState.AVAILABLE);
         expect(device.grantFailures, 'not the device failing').to.equal(0);
         const installs = await appAudits();
         expect(installs.map((a: any) => [a.outcome, a.reason])).to.deep.equal([['failure', code]]);

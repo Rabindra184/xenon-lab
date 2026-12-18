@@ -14,6 +14,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { DeviceState } from '@xenon-device-management/core';
 import { ApiKeyService } from '../../src/auth/ApiKeyService';
 import { DEFAULT_ORG_ID } from '../../src/auth/principal';
+import { DeviceCleanupService } from '../../src/device/DeviceCleanupService';
 import { LeaseService } from '../../src/lease/LeaseService';
 import { SdkLeaseError, SdkLeaseService } from '../../src/lease/SdkLeaseService';
 import { NodeGateway } from '../../src/node-gateway/NodeGateway';
@@ -64,6 +65,7 @@ async function refusal(p: Promise<unknown>): Promise<SdkLeaseError> {
     let queue: SessionQueue;
     let sessions: LeasedSessionService;
     let sdk: SdkLeaseService;
+    let cleanup: DeviceCleanupService;
     const ANDROID = { platform: 'android' as const };
     const IOS = { platform: 'ios' as const };
 
@@ -75,6 +77,18 @@ async function refusal(p: Promise<unknown>): Promise<SdkLeaseError> {
     const deviceState = async (udid: string) =>
       (await db.device.findFirst({ where: { udid } })).lifecycleState;
     const statusOf = async (id: string) => (await sessions.get(id, ORG))!.status;
+
+    const dispatching = new Set<Promise<unknown>>();
+
+    /** Finish the cleanup rounds ended leases opened (ADR-0013), then serve the queue. */
+    async function cleaned(): Promise<void> {
+      await cleanup.sweep();
+      await cleanup.idle();
+      // The dispatches the 'cleaned' listener started, so none is still claiming a request.
+      await Promise.all([...dispatching]);
+      dispatching.clear();
+      await sessions.dispatch();
+    }
 
     beforeEach(async () => {
       await db.sdkLease.deleteMany();
@@ -94,14 +108,22 @@ async function refusal(p: Promise<unknown>): Promise<SdkLeaseError> {
       leases = new LeaseService(db);
       queue = new SessionQueue(db);
       sdk = new SdkLeaseService({ db, leases, queue });
+      cleanup = new DeviceCleanupService({ db, gateway });
       sessions = new LeasedSessionService({
         leases,
         queue,
         gateway,
         sdkLeases: sdk,
         commandTimeoutMs: 1_000,
+        // Rounds finish only in cleaned(): a device freed in the middle of the end's own dispatch
+        // pass would go to whichever request that pass had reached, not the first in line.
+        cleanup: { kick: () => undefined },
       });
       sdk.setDispatch(() => sessions.dispatch());
+      // As the Hub does: a cleaned device is free again, so serve whoever waits for one.
+      cleanup.on('cleaned', () => {
+        dispatching.add(sessions.dispatch().catch(() => undefined));
+      });
       await report(android, ['pixel'], 'android');
       await report(ios, ['iphone'], 'ios');
     });
@@ -109,6 +131,9 @@ async function refusal(p: Promise<unknown>): Promise<SdkLeaseError> {
     afterEach(async () => {
       sessions.stop();
       sdk.stop();
+      cleanup.stop();
+      await cleanup.idle();
+      cleanup.removeAllListeners();
       await android.crash();
       await ios.crash();
       await gateway.close();
@@ -180,6 +205,7 @@ async function refusal(p: Promise<unknown>): Promise<SdkLeaseError> {
       // Nothing was taken for the half that was free.
       expect(await deviceState('pixel')).to.equal(DeviceState.AVAILABLE);
       await sessions.end(blocker.sessionId, ORG);
+      await cleaned();
       const answer = (await sdk.create(ME, pair)) as any;
       expect(answer.body.members.map((m: any) => m.device.udid)).to.deep.equal(['pixel', 'iphone']);
       expect(answer.body.members[1].appiumCapabilities['xenon:leaseMember']).to.equal(1);
@@ -209,6 +235,7 @@ async function refusal(p: Promise<unknown>): Promise<SdkLeaseError> {
         'all_matching_busy',
       );
       await sessions.end(blocker.sessionId, ORG);
+      await cleaned();
       expect((await sessions.getGroup(group.groupId, ORG))!.status).to.equal('ALLOCATED');
       const still = await sdk.get(ORG, waiting.body.leaseId, waiting.body.leaseToken);
       expect(still.status).to.equal('waiting');
@@ -221,6 +248,7 @@ async function refusal(p: Promise<unknown>): Promise<SdkLeaseError> {
       // A GET that waits answers as soon as the device is the lease's.
       const got = sdk.get(ORG, waiting.body.leaseId, waiting.body.leaseToken, 10_000);
       await sessions.endGroup(group.groupId, ORG);
+      await cleaned();
       const granted = (await got) as any;
       expect(granted.status).to.equal('granted');
       expect(granted.body.device.udid).to.equal('pixel');
@@ -245,7 +273,8 @@ async function refusal(p: Promise<unknown>): Promise<SdkLeaseError> {
       expect(onLease.status).to.equal('ALLOCATED');
       expect((onLease as any).device.udid).to.equal('pixel');
       await sessions.end(onLease.sessionId, ORG);
-      // The Node does not clean, so the device is back with the lease at once.
+      // Once cleaned, the device is back with the lease, not in the pool.
+      await cleaned();
       expect(await deviceState('pixel')).to.equal(DeviceState.RESERVED);
       await sleep(500);
       await sessions.dispatch();
@@ -302,6 +331,7 @@ async function refusal(p: Promise<unknown>): Promise<SdkLeaseError> {
       await sdk.release(ORG, lease.leaseId, lease.leaseToken);
       expect(await statusOf(run.sessionId)).to.equal('ALLOCATED');
       await sessions.end(run.sessionId, ORG);
+      await cleaned();
       expect(await deviceState('pixel')).to.equal(DeviceState.AVAILABLE);
     });
 

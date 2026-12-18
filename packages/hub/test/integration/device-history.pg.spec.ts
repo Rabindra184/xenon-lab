@@ -15,6 +15,7 @@ import { DeviceAdminService } from '../../src/device/DeviceAdminService';
 import { LeaseService } from '../../src/lease/LeaseService';
 import { DeviceRegistry } from '../../src/node-gateway/DeviceRegistry';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
+import { cleanDevices } from '../support/cleanDevices';
 import type { TestDb } from '../support/testDb';
 
 const ORG = DEFAULT_ORG_ID;
@@ -153,6 +154,7 @@ const reported = (udid: string, ready = true) => ({
       }),
     ))!;
     await asUser(() => leases.release(first.lease.id, first.lease.fencingToken));
+    await cleanDevices(db);
     const second = (await leases.acquire({
       organizationId: ORG,
       owner: { type: 'session', id: 's-2' },
@@ -163,19 +165,22 @@ const reported = (udid: string, ready = true) => ({
     await asUser(() => leases.expireDue());
 
     const lifecycle = (await history('a')).filter((r: any) => r.kind === 'lifecycle').slice(1);
+    const cleaned = lifecycle.find((r: any) => r.cause === 'cleanup.succeeded');
+    expect(cleaned?.ref).to.be.a('string');
     expect(lifecycle.map((r: any) => [r.from, r.to, r.cause, r.actor, r.ref])).to.deep.equal([
       ['AVAILABLE', 'LEASED', 'lease.acquired', 'user:u-1', first.lease.id],
-      ['LEASED', 'AVAILABLE', 'lease.released', 'user:u-1', first.lease.id],
+      ['LEASED', 'CLEANUP', 'lease.released', 'user:u-1', first.lease.id],
+      // The cleanup round, by its id, is the Hub's doing.
+      ['CLEANUP', 'AVAILABLE', 'cleanup.succeeded', 'system:hub', cleaned.ref],
       ['AVAILABLE', 'LEASED', 'lease.acquired', 'system:hub', second.lease.id],
       // Expiry is the Hub's doing even when a request's sweep found it.
-      ['LEASED', 'AVAILABLE', 'lease.expired', 'system:hub', second.lease.id],
+      ['LEASED', 'CLEANUP', 'lease.expired', 'system:hub', second.lease.id],
     ]);
-    // Without device.cleanup on its Node the device came straight back, and the row says so.
+    // Every ended ownership lease opens a cleanup round: never straight back (ADR-0013).
     const released = (
       await db.deviceStateEvent.findMany({ where: { cause: 'lease.released' } })
     )[0];
-    expect(released.event).to.equal('RELEASE+CLEANUP_SUCCEEDED');
-    expect(released.reason).to.match(/does not run cleanup/);
+    expect(released.event).to.equal('RELEASE');
   });
 
   it('records operator changes with the operator and the reason', async () => {

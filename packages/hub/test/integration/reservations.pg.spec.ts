@@ -17,6 +17,7 @@ import { makeV1SessionRouter } from '../../src/routers/v1-session.router';
 import { LeasedSessionService } from '../../src/session/LeasedSessionService';
 import type { AllocatedSession } from '../../src/session/LeasedSessionService';
 import { SessionQueue } from '../../src/session/SessionQueue';
+import { cleanDevices } from '../support/cleanDevices';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
 import { DEFAULT_ORG_ID } from '../../src/auth/principal';
@@ -147,6 +148,9 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     expect(await stateOf('a')).to.equal(DeviceState.LEASED);
 
     await sessions.end(first.sessionId, ORG);
+    // Wiped first (ADR-0013), then back with its holder, not in the pool.
+    expect(await stateOf('a')).to.equal(DeviceState.CLEANUP);
+    await cleanDevices(db);
     expect(await stateOf('a')).to.equal(DeviceState.RESERVED);
 
     const second = (await sessions.create(ALICE, mine)) as AllocatedSession;
@@ -167,6 +171,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     const first = (await sessions.create(BOOTSTRAP, ci)) as AllocatedSession;
     expect(first.device.udid).to.equal('a');
     await sessions.end(first.sessionId, ORG);
+    await cleanDevices(db);
     expect(await stateOf('a')).to.equal(DeviceState.RESERVED);
 
     // Without the capability the bootstrap key gets the general pool, not ci-bot's device.
@@ -211,6 +216,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     expect(await leases.isCurrent(id, BigInt(session.fencingToken))).to.equal(true);
 
     await sessions.end(session.sessionId, ORG);
+    await cleanDevices(db);
     expect(await stateOf('a')).to.equal(DeviceState.AVAILABLE);
   });
 
