@@ -45,8 +45,9 @@ const ms = (t: ReadableSpan['startTime']) => hrTimeToMilliseconds(t);
     this.timeout(120_000);
 
     const exporter = new InMemorySpanExporter();
-    const provider = new BasicTracerProvider();
-    provider.addSpanProcessor(new SimpleSpanProcessor(exporter));
+    const provider = new BasicTracerProvider({
+      spanProcessors: [new SimpleSpanProcessor(exporter)],
+    });
 
     let testDb: TestDb;
     let db: any;
@@ -138,7 +139,7 @@ const ms = (t: ReadableSpan['startTime']) => hrTimeToMilliseconds(t);
 
       const [create] = spans('xenon.session.create');
       expect(create.spanContext().traceId).to.equal(TRACE);
-      expect(create.parentSpanId).to.equal(PARENT);
+      expect(create.parentSpanContext?.spanId).to.equal(PARENT);
       expect(create.attributes).to.include({
         'xenon.session_id': created.sessionId,
         'xenon.session.path': 'lease',
@@ -169,7 +170,7 @@ const ms = (t: ReadableSpan['startTime']) => hrTimeToMilliseconds(t);
       expect(await hub().end(created.sessionId, ORG, 'assertion failed', 'failed')).to.equal(true);
       const [session] = spans('xenon.session');
       expect(session.spanContext().traceId).to.equal(TRACE);
-      expect(session.parentSpanId).to.equal(PARENT);
+      expect(session.parentSpanContext?.spanId).to.equal(PARENT);
       expect(session.status.code).to.equal(SpanStatusCode.ERROR);
       expect(session.attributes).to.include({
         'xenon.session.result': 'failed',
@@ -209,7 +210,7 @@ const ms = (t: ReadableSpan['startTime']) => hrTimeToMilliseconds(t);
       );
       expect(created.status).to.equal('ALLOCATED');
       const [create] = spans('xenon.session.create');
-      expect(create.parentSpanId).to.equal(undefined);
+      expect(create.parentSpanContext?.spanId).to.equal(undefined);
       const traceId = create.spanContext().traceId;
       expect(traceId).to.not.equal(TRACE);
       const row = await db.session.findUnique({ where: { id: created.sessionId } });
@@ -222,7 +223,7 @@ const ms = (t: ReadableSpan['startTime']) => hrTimeToMilliseconds(t);
       const [session] = spans('xenon.session');
       // One trace from request to end: the session is under its create.
       expect(session.spanContext().traceId).to.equal(traceId);
-      expect(session.parentSpanId).to.equal(create.spanContext().spanId);
+      expect(session.parentSpanContext?.spanId).to.equal(create.spanContext().spanId);
     });
 
     it('keeps the stored context across the queue and a restart', async () => {
@@ -241,7 +242,7 @@ const ms = (t: ReadableSpan['startTime']) => hrTimeToMilliseconds(t);
       await hub().dispatch();
       const [create] = spans('xenon.session.create');
       expect(create.spanContext().traceId).to.equal(TRACE);
-      expect(create.parentSpanId).to.equal(PARENT);
+      expect(create.parentSpanContext?.spanId).to.equal(PARENT);
       expect(ms(create.startTime)).to.be.at.most(waitedFrom + 1);
       expect(ms(create.endTime) - ms(create.startTime)).to.be.at.least(150);
       expect((await db.session.findUnique({ where: { id: queued.sessionId } })).traceId).to.equal(
