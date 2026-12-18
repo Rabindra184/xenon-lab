@@ -28,6 +28,17 @@ vulnerabilities:
       pnpm audit reports this; Trivy's database may not, which is fine.
     expired_at: 2027-03-01
 
+  - id: CVE-2026-40345
+    purls:
+      - pkg:npm/deepmerge-ts@7.1.5
+    statement: >-
+      Stack exhaustion when deepmerge-ts merges a recursive object. Reached only through the
+      Prisma 6 CLI (@prisma/config), which uses it to merge a local prisma.config file; Xenon has
+      none, and the CLI runs only at build time and for `prisma migrate deploy` at start, never on
+      request data. The fix is in 8.x only, a major Prisma 6 does not take; Prisma 7 is its own
+      change.
+    expired_at: 2027-03-01
+
   # npm's own bundled packages in the Hub image (the npm CLI that ships with Node). The Hub runs
   # npm only as `npx prisma migrate deploy` in docker/hub-entrypoint.sh, which resolves the
   # installed Prisma CLI and fetches nothing, so none of these code paths (registry fetches,

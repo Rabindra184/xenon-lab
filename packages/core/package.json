@@ -26,9 +26,9 @@
     "@opentelemetry/sdk-logs": "0.52.1",
     "@opentelemetry/sdk-metrics": "^1.25.0",
     "@opentelemetry/sdk-node": "^0.52.0",
-    "@prisma/client": "^5.4.1",
+    "@prisma/client": "^6.19.3",
     "ajv": "^8.17.1",
-    "prisma": "^5.4.1"
+    "prisma": "^6.19.3"
   },
   "devDependencies": {
     "@types/chai": "^4.3.0",

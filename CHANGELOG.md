@@ -32,6 +32,10 @@ version, set from the release tag (`.github/workflows/release.yml`).
   and 4.7). Its configuration files are ES modules now (`web/vite.config.mts`,
   `web/postcss.config.mjs`), which Vite 8 and Node 24 load natively without a warning; nothing
   else in them changed. Vite is a build tool of `packages/hub/web` only, never in the Hub image.
+- **Prisma 6.19** (was 5.22), the Hub's database client and migration tool. No migration is needed
+  and the schema is unchanged. The Prisma CLI now brings `effect`, held at 3.22.1 or later by an
+  override, and `deepmerge-ts` 7, whose advisory (CVE-2026-40345) is triaged in
+  `.trivyignore.yaml`: only a local `prisma.config` file reaches it, and Xenon has none.
 
 ### Fixed
 

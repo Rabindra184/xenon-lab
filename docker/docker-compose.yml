@@ -16,7 +16,7 @@
 #   XENON_S3_PUBLIC_ENDPOINT — the MinIO address Nodes and browsers reach (default localhost:9000)
 #   XENON_HUB_PORT, MINIO_PORT — the host ports (default 4723 and 9000)
 #
-# Prisma 5 does not support env-var datasource provider, so PostgreSQL is used
+# Prisma cannot take the datasource provider from the environment, so PostgreSQL is used
 # for all deployments.
 #
 # Usage:
