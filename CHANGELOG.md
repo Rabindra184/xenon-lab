@@ -42,7 +42,8 @@ version, set from the release tag (`.github/workflows/release.yml`).
   would export what libraries log through the logs API, unredacted, so the Hub gives it no log
   processors (its own redacted log export is unchanged). zod 4 fixes GHSA-mrhx-c7xc-m3w5; the
   MCP tools' schemas no longer say `additionalProperties: false`, and unknown keys are still
-  stripped. `.trivyignore.yaml` no longer holds either entry.
+  stripped. `.trivyignore.yaml` is now empty: those two entries and the nine for npm's bundled
+  packages, which the image has not shipped since it calls Prisma directly, are gone.
 
 ### Fixed
 
