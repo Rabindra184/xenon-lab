@@ -100,16 +100,19 @@ async function collect(write: (out: Writable) => Promise<void>): Promise<Buffer>
       });
       history.onFailed = (id) => failures.submit(id);
       crashes.onRecorded((id, row) => failures.refile(id, row));
+      const sessions = new LeasedSessionService({
+        leases: new LeaseService(db),
+        cleanup,
+        queue: new SessionQueue(db),
+        gateway,
+        history,
+      });
+      // As the Hub does: a cleaned device serves whoever waits for one.
+      cleanup.on('cleaned', () => void sessions.dispatch().catch(() => undefined));
       automation = new AutomationService({
         db,
         gateway,
-        sessions: new LeasedSessionService({
-          leases: new LeaseService(db),
-          cleanup,
-          queue: new SessionQueue(db),
-          gateway,
-          history,
-        }),
+        sessions,
         timeline,
         history,
         testCases,

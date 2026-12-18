@@ -87,6 +87,8 @@ const member = (orgId: string, scopes: Principal['scopes'] = 'all'): Principal =
       gateway,
       history: new SessionHistory(db),
     });
+    // As the Hub does: a cleaned device serves whoever waits for one.
+    cleanup.on('cleaned', () => void sessions.dispatch().catch(() => undefined));
     automation = new AutomationService({
       db,
       gateway,
