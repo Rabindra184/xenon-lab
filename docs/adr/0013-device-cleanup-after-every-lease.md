@@ -543,3 +543,7 @@ reconnect, then unquarantine`). Before, revoking a Node made its devices `DISCON
   `QUARANTINED` but its round is closed, since the Node did clean it. Restoring the Node does not
   release its devices: an operator unquarantines them once it has reconnected (before, they were
   cleaned on reconnect).
+- A phone first seen on a Node while another row of the same udid (another Node) owes a cleanup
+  gets a round of its own on the new row (`DeviceRegistry.reconcile`), so it is cleaned before it
+  is granted. Before, moving a revoked or unplugged Node's phone to another Node handed it out
+  unwiped.

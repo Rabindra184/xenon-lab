@@ -329,6 +329,40 @@ const AFTER_RESTORE = path.resolve(__dirname, '../../../../scripts/backup/after-
     expect(await stateOf('a')).to.equal(DeviceState.AVAILABLE);
   });
 
+  it('a phone moved from a revoked Node to another is cleaned there before anyone gets it', async () => {
+    await report(['a']);
+    await sessions.create(ME, ANDROID);
+    await new NodeAdminService(db, leases, gateway).revoke(ORG, (await device('a')).nodeId);
+    for (let i = 0; i < 50 && (await device('a')).connectionState !== 'DISCONNECTED'; i++) {
+      await sleep(20);
+    }
+    await settle();
+
+    const other = new FakeNode(`ws://127.0.0.1:${port}/ws/nodes`);
+    await other.connect({
+      name: 'mac-2',
+      enrollmentToken: 'enroll',
+      supportedCommands: ALL_COMMANDS,
+    });
+    try {
+      const stored = once(gateway, 'inventory');
+      other.inventory([{ udid: 'a', ready: true }]);
+      await stored;
+      const moved = await db.device.findFirst({ where: { udid: 'a', host: 'mac-2' } });
+      expect(moved.cleanupId).to.be.a('string');
+      expect(
+        await leases.acquire({ organizationId: ORG, owner: { type: 'x', id: '1' }, ttlMs: 1e4 }),
+      ).to.equal(null);
+
+      await settle();
+      expect(other.cleanups).to.have.length(1);
+      const after = await db.device.findFirst({ where: { udid: 'a', host: 'mac-2' } });
+      expect(after.lifecycleState).to.equal(DeviceState.AVAILABLE);
+    } finally {
+      await other.crash();
+    }
+  });
+
   it('quarantines an unreachable device in cleanup that no Node owns', async () => {
     await report(['a']);
     await endSession();
