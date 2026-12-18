@@ -155,7 +155,7 @@ For a Hub plus several Nodes, use `docker/docker-compose.multi.yml`.
 
 ### Run without Docker
 
-Requires Node.js 20.9 or newer (CI and the Hub image run 24), pnpm 10 and PostgreSQL 16 (the only supported database).
+Requires Node.js 22 or newer (CI and the Hub image run 24), pnpm 10 and PostgreSQL 16 (the only supported database).
 
 ```bash
 pnpm install

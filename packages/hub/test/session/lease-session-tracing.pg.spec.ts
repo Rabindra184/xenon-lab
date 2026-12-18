@@ -210,7 +210,7 @@ const ms = (t: ReadableSpan['startTime']) => hrTimeToMilliseconds(t);
       );
       expect(created.status).to.equal('ALLOCATED');
       const [create] = spans('xenon.session.create');
-      expect(create.parentSpanContext?.spanId).to.equal(undefined);
+      expect(create.parentSpanContext).to.equal(undefined);
       const traceId = create.spanContext().traceId;
       expect(traceId).to.not.equal(TRACE);
       const row = await db.session.findUnique({ where: { id: created.sessionId } });

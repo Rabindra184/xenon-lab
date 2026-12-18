@@ -20,6 +20,9 @@ version, set from the release tag (`.github/workflows/release.yml`).
   Every Rust Node since 0.2.0 runs the command; upgrade any older Node before the Hub. A grant the
   client never received still returns the device at once.
 
+- **The Hub and the TypeScript packages need Node.js 22 or later** (root `engines`, was 20.9).
+  Node 20 is past end of life and CI no longer runs it. The Docker image already runs 24.
+
 ### Changed
 
 - **Node 24, the active LTS, everywhere Xenon is built or shipped.** CI, the release and the
@@ -33,7 +36,7 @@ version, set from the release tag (`.github/workflows/release.yml`).
   `web/postcss.config.mjs`), which Vite 8 and Node 24 load natively without a warning; nothing
   else in them changed. Vite is a build tool of `packages/hub/web` only, never in the Hub image.
 - **Node 24 in CI and the Hub image, pnpm 10, OpenTelemetry 2.x and zod 4** (v0.5). CI and
-  `docker/hub.Dockerfile` run Node 24 (was 20 and 22); the supported floor stays 20.9. pnpm is
+  `docker/hub.Dockerfile` run Node 24 (was 20 and 22). pnpm is
   pinned at 10.34.10 (`packageManager`, the image build, the CI action; was 9.0.0, whose
   advisories are fixed only from 10). pnpm 10 runs a dependency's install script only when the
   root `package.json` allows it: Prisma's and esbuild's are allowed, protobufjs's and
