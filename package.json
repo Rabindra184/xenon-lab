@@ -3,10 +3,10 @@
   "version": "0.2.0",
   "license": "Apache-2.0",
   "private": true,
-  "packageManager": "pnpm@9.0.0",
+  "packageManager": "pnpm@10.34.10",
   "engines": {
     "node": ">=22.12.0",
-    "pnpm": ">=9.0.0"
+    "pnpm": ">=10.0.0"
   },
   "scripts": {
     "build": "turbo run build",
@@ -27,6 +27,15 @@
     "typescript-eslint": "^8.15.0"
   },
   "pnpm": {
+    "onlyBuiltDependencies": [
+      "@prisma/client",
+      "@prisma/engines",
+      "prisma"
+    ],
+    "ignoredBuiltDependencies": [
+      "protobufjs",
+      "tesseract.js"
+    ],
     "overrides": {
       "@grpc/grpc-js@>=1.14.0 <1.14.5": "^1.14.5",
       "protobufjs@>=7.0.0 <7.6.1": "^7.6.1",

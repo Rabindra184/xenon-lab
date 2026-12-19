@@ -6,17 +6,17 @@ import { PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
 import {
   BatchLogRecordProcessor,
   LoggerProvider,
-  type LogRecord,
   type LogRecordExporter,
   type LogRecordProcessor,
+  type SdkLogRecord,
 } from '@opentelemetry/sdk-logs';
 import { SeverityNumber } from '@opentelemetry/api-logs';
 import {
-  Resource,
-  detectResourcesSync,
-  envDetectorSync,
-  hostDetectorSync,
-  processDetectorSync,
+  detectResources,
+  envDetector,
+  hostDetector,
+  processDetector,
+  resourceFromAttributes,
 } from '@opentelemetry/resources';
 import { setLogSink, type LogLevel, type LogSink } from '../logger';
 
@@ -95,7 +95,7 @@ function truncateBody(text: string): string {
  * Counts what the batch processor drops when its queue is full and says so on the console at most
  * once a minute, and at shutdown. The warning goes to the console directly, never through the
  * logger, so it is never exported. The queue length read is the processor's own
- * (`_finishedLogRecords` in sdk-logs 0.52.1, pinned); a test checks the count.
+ * (`_finishedLogRecords` in sdk-logs 0.223.3, pinned); a test checks the count.
  */
 class DropCountingProcessor implements LogRecordProcessor {
   private dropped = 0;
@@ -106,7 +106,7 @@ class DropCountingProcessor implements LogRecordProcessor {
     private readonly maxQueueSize: number,
   ) {}
 
-  onEmit(record: LogRecord): void {
+  onEmit(record: SdkLogRecord): void {
     const queued = (this.inner as any)._finishedLogRecords?.length;
     if (typeof queued === 'number' && queued >= this.maxQueueSize) {
       this.dropped++;
@@ -161,21 +161,25 @@ export function initTelemetry(opts: TelemetryOptions): void {
 
   // One resource for traces, metrics and logs: the SDK's usual detectors (OTEL_SERVICE_NAME and
   // OTEL_RESOURCE_ATTRIBUTES, process, host) over our own service name and version.
-  const resource = new Resource({
+  const resource = resourceFromAttributes({
     'service.name': opts.serviceName,
     'service.version': opts.serviceVersion,
-  }).merge(
-    detectResourcesSync({ detectors: [envDetectorSync, processDetectorSync, hostDetectorSync] }),
-  );
+  }).merge(detectResources({ detectors: [envDetector, processDetector, hostDetector] }));
 
   sdk = new NodeSDK({
     resource,
     autoDetectResources: false,
     traceExporter: new OTLPTraceExporter({ url: `${endpoint}/v1/traces` }),
-    metricReader: new PeriodicExportingMetricReader({
-      exporter: new OTLPMetricExporter({ url: `${endpoint}/v1/metrics` }),
-      exportIntervalMillis: 15_000,
-    }) as any,
+    metricReaders: [
+      new PeriodicExportingMetricReader({
+        exporter: new OTLPMetricExporter({ url: `${endpoint}/v1/metrics` }),
+        exportIntervalMillis: 15_000,
+      }),
+    ],
+    // No processors: the SDK would otherwise build a global logger provider from OTEL_LOGS_EXPORTER
+    // (otlp when unset) and OTEL_EXPORTER_OTLP_LOGS_ENDPOINT, exporting what libraries log through
+    // the logs API without our redaction. With none, that provider drops every record.
+    logRecordProcessors: [],
   });
 
   sdk.start();
@@ -184,13 +188,15 @@ export function initTelemetry(opts: TelemetryOptions): void {
     // Our own provider, not the SDK's global one: only the Hub's logger, after redaction, can
     // write to it, never a library emitting through the logs API.
     const exporter = opts.logExporter ?? new OTLPLogExporter({ url: `${endpoint}/v1/logs` });
-    loggerProvider = new LoggerProvider({ resource: resource as any });
-    loggerProvider.addLogRecordProcessor(
-      new DropCountingProcessor(
-        new BatchLogRecordProcessor(exporter, LOG_BATCH),
-        LOG_BATCH.maxQueueSize,
-      ),
-    );
+    loggerProvider = new LoggerProvider({
+      resource,
+      processors: [
+        new DropCountingProcessor(
+          new BatchLogRecordProcessor({ exporter, ...LOG_BATCH }),
+          LOG_BATCH.maxQueueSize,
+        ),
+      ],
+    });
     setLogSink(otlpLogSink(loggerProvider));
   }
 }
