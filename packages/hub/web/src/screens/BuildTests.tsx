@@ -38,7 +38,7 @@ import {
 } from '../testResultsModel';
 import { formatDur, relTime } from '../format';
 
-type OpenSession = (sessionId: string, at: string | null) => void;
+export type OpenSession = (sessionId: string, at: string | null) => void;
 
 /**
  * Loads a build's tests a page at a time, shaped like the session list's `useRunPages`: a change
@@ -188,7 +188,7 @@ function rowTone(row: TestRow): string | undefined {
   return EDGE_ORDER.find((t) => tones.has(t));
 }
 
-function Verdict({ status }: { status: string }) {
+export function Verdict({ status }: { status: string }) {
   const v = verdictOf(status);
   return (
     <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
@@ -293,13 +293,16 @@ function TestItem({
   );
 }
 
-function VariantDetail({
+export function VariantDetail({
   v,
   heading,
+  narrow,
   onOpenSession,
 }: {
   v: TestVariant;
   heading: boolean;
+  /** In half a panel (a comparison): its sessions are at most two across. */
+  narrow?: boolean;
   onOpenSession: OpenSession;
 }) {
   const newest = newestAttempt(v);
@@ -311,7 +314,7 @@ function VariantDetail({
           {v.variant ? <span className="break-all font-mono">{v.variant}</span> : 'No variant'}
         </div>
       )}
-      {newest && <AttemptBody attempt={newest} onOpenSession={onOpenSession} />}
+      {newest && <AttemptBody attempt={newest} narrow={narrow} onOpenSession={onOpenSession} />}
       {earlier.length > 0 && (
         <details className="min-w-0">
           <summary className="cursor-pointer text-[13px] font-medium text-text-secondary">
@@ -330,7 +333,7 @@ function VariantDetail({
                     {a.durationMs != null ? formatDur(a.durationMs) : '—'}
                   </span>
                 </div>
-                <AttemptBody attempt={a} onOpenSession={onOpenSession} />
+                <AttemptBody attempt={a} narrow={narrow} onOpenSession={onOpenSession} />
               </li>
             ))}
           </ol>
@@ -343,9 +346,11 @@ function VariantDetail({
 /** An attempt's sessions side by side (or why it has none), then its failure message. */
 function AttemptBody({
   attempt,
+  narrow,
   onOpenSession,
 }: {
   attempt: TestAttempt;
+  narrow?: boolean;
   onOpenSession: OpenSession;
 }) {
   const none = noSessionWord(attempt);
@@ -355,7 +360,9 @@ function AttemptBody({
       {none ? (
         <div className="text-xs text-text-muted">{none}</div>
       ) : (
-        <div className="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+        <div
+          className={`grid min-w-0 grid-cols-1 gap-3 md:grid-cols-2 ${narrow ? 'lg:grid-cols-1 xl:grid-cols-2' : 'xl:grid-cols-3'}`}
+        >
           {attempt.sessions.map((link) => (
             <SessionTile
               key={`${link.sessionId}:${link.role ?? ''}`}

@@ -269,29 +269,29 @@ and wired headset-jack loopback is untested.
 
 ## 9. Execution orchestration
 
-| Id      | Feature                                          | Pri | Status | Notes                                                                                        |
-| ------- | ------------------------------------------------ | --- | ------ | -------------------------------------------------------------------------------------------- |
-| EXE-001 | Create execution                                 | P0  | 🟡     | v1 sessions / WebDriver sessions; `executions` ⬜                                            |
-| EXE-002 | Test suites                                      | P1  | ⬜     |                                                                                              |
-| EXE-003 | Suite execution                                  | P0  | ⬜     |                                                                                              |
-| EXE-004 | Parallel execution                               | P0  | ✅     |                                                                                              |
-| EXE-005 | Execution queues                                 | P1  | ✅     | session queue                                                                                |
-| EXE-006 | Priorities                                       | P1  | ✅     |                                                                                              |
-| EXE-007 | Multi-device execution                           | P1  | ⬜     |                                                                                              |
-| EXE-008 | Cancellation                                     | P0  | 🟡     | per session                                                                                  |
-| EXE-009 | Timeout                                          | P0  | 🟡     | queue deadline, lease expiry                                                                 |
-| EXE-010 | Automatic cleanup                                | P0  | 🟡     | lease and processes; device data 🟡 (ADR-0013)                                               |
-| EXE-011 | Retry policies                                   | P1  | ⬜     |                                                                                              |
-| EXE-012 | Grouping and tagging                             | P1  | ✅     | `xenon:build` and tags (`xenon: addTag`); Sessions and Builds pages filter by both (XEN-184) |
-| EXE-013 | Environment configuration                        | P1  | ⬜     |                                                                                              |
-| EXE-014 | Scheduled execution                              | P1  | ⬜     |                                                                                              |
-| EXE-015 | Selection and filtering                          | P1  | ⬜     |                                                                                              |
-| EXE-016 | Sharding                                         | P1  | ⬜     |                                                                                              |
-| EXE-017 | Dependencies                                     | P2  | ⬜     |                                                                                              |
-| EXE-018 | Recovery after Node failure                      | P1  | ⬜     |                                                                                              |
-| EXE-019 | History and comparison                           | P0  | 🟡     | history, totals, CSV/JSON export, build pages (XEN-184); comparison API (ADR-0064), page ⬜  |
-| EXE-020 | Execution APIs and webhooks                      | P0  | ✅     | APIs; v1 webhooks, signed and retried (ADR-0028)                                             |
-| EXE-021 | ChromeDriver pre-sync for mobile-browser testing | P2  | ⬜     | never wired; with the mobile-browser expansion (product boundaries)                          |
+| Id      | Feature                                          | Pri | Status | Notes                                                                                           |
+| ------- | ------------------------------------------------ | --- | ------ | ----------------------------------------------------------------------------------------------- |
+| EXE-001 | Create execution                                 | P0  | 🟡     | v1 sessions / WebDriver sessions; `executions` ⬜                                               |
+| EXE-002 | Test suites                                      | P1  | ⬜     |                                                                                                 |
+| EXE-003 | Suite execution                                  | P0  | ⬜     |                                                                                                 |
+| EXE-004 | Parallel execution                               | P0  | ✅     |                                                                                                 |
+| EXE-005 | Execution queues                                 | P1  | ✅     | session queue                                                                                   |
+| EXE-006 | Priorities                                       | P1  | ✅     |                                                                                                 |
+| EXE-007 | Multi-device execution                           | P1  | ⬜     |                                                                                                 |
+| EXE-008 | Cancellation                                     | P0  | 🟡     | per session                                                                                     |
+| EXE-009 | Timeout                                          | P0  | 🟡     | queue deadline, lease expiry                                                                    |
+| EXE-010 | Automatic cleanup                                | P0  | 🟡     | lease and processes; device data 🟡 (ADR-0013)                                                  |
+| EXE-011 | Retry policies                                   | P1  | ⬜     |                                                                                                 |
+| EXE-012 | Grouping and tagging                             | P1  | ✅     | `xenon:build` and tags (`xenon: addTag`); Sessions and Builds pages filter by both (XEN-184)    |
+| EXE-013 | Environment configuration                        | P1  | ⬜     |                                                                                                 |
+| EXE-014 | Scheduled execution                              | P1  | ⬜     |                                                                                                 |
+| EXE-015 | Selection and filtering                          | P1  | ⬜     |                                                                                                 |
+| EXE-016 | Sharding                                         | P1  | ⬜     |                                                                                                 |
+| EXE-017 | Dependencies                                     | P2  | ⬜     |                                                                                                 |
+| EXE-018 | Recovery after Node failure                      | P1  | ⬜     |                                                                                                 |
+| EXE-019 | History and comparison                           | P0  | 🟡     | history, totals, CSV/JSON export, build pages (XEN-184); comparing builds (ADR-0064); trends ⬜ |
+| EXE-020 | Execution APIs and webhooks                      | P0  | ✅     | APIs; v1 webhooks, signed and retried (ADR-0028)                                                |
+| EXE-021 | ChromeDriver pre-sync for mobile-browser testing | P2  | ⬜     | never wired; with the mobile-browser expansion (product boundaries)                             |
 
 ## 10. Diagnostics, logs and debugging
 

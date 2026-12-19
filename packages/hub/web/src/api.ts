@@ -48,6 +48,7 @@ import {
   type RunCounts,
   type RunSession,
 } from './runModel';
+import type { BuildComparison } from './testInsightsModel';
 export type { BuildDevice, BuildSummary, RunCounts, RunSession } from './runModel';
 import type { Booking } from './bookingModel';
 
@@ -1150,16 +1151,36 @@ export const fetchV1Builds = (filter: { q?: string; since?: string }): Promise<B
     `/v1/builds${runQuery(filter as RunFilter, { limit: '200' })}`,
   ).then((r) => r.builds);
 
+export interface BuildPage {
+  builds: BuildSummary[];
+  nextBefore: string | null;
+  nextBeforeName: string | null;
+}
+
+/** A page of every build whose name holds `q`, most recently active first. */
+export const fetchBuildPage = (
+  q: string,
+  after: Pick<BuildPage, 'nextBefore' | 'nextBeforeName'> | null,
+  limit: number,
+): Promise<BuildPage> => {
+  const qs = new URLSearchParams({ limit: String(limit) });
+  if (q) qs.set('q', q);
+  if (after?.nextBefore) qs.set('before', after.nextBefore);
+  if (after?.nextBeforeName != null) qs.set('beforeName', after.nextBeforeName);
+  return apiFetch<BuildPage>(`/v1/builds?${qs.toString()}`);
+};
+
 export const fetchV1Build = (name: string): Promise<BuildSummary> =>
   apiFetch<BuildSummary>(`/v1/builds/by-name?name=${encodeURIComponent(name)}`);
 
 export const fetchBuildTests = (
   name: string,
-  opts: { status?: string; q?: string; cursor?: string | null; limit?: number },
+  opts: { status?: string; q?: string; testCase?: string; cursor?: string | null; limit?: number },
 ): Promise<TestPage> => {
   const qs = new URLSearchParams({ name });
   if (opts.status) qs.set('status', opts.status);
   if (opts.q) qs.set('q', opts.q);
+  if (opts.testCase !== undefined) qs.set('testCase', opts.testCase);
   if (opts.cursor) qs.set('cursor', opts.cursor);
   if (opts.limit) qs.set('limit', String(opts.limit));
   return apiFetch<TestPage>(`/v1/builds/test-cases?${qs.toString()}`);
@@ -1168,6 +1189,31 @@ export const fetchBuildTests = (
 /** The tests changed since the cursor was given: the list is read again from the start. */
 export const testsChanged = (err: unknown): boolean =>
   (err as ApiError | null)?.status === 409 && (err as ApiError).code === 'tests_changed';
+
+/** What changed in a build's tests since another build (docs/adr/0064). */
+export const fetchComparison = (
+  name: string,
+  baseline: string,
+  opts: {
+    change?: string | null;
+    q?: string;
+    cursor?: string | null;
+    limit?: number;
+    allowDifferentRepository?: boolean;
+  },
+): Promise<BuildComparison> => {
+  const qs = new URLSearchParams({ name, baseline });
+  if (opts.change) qs.set('change', opts.change);
+  if (opts.q) qs.set('q', opts.q);
+  if (opts.cursor) qs.set('cursor', opts.cursor);
+  if (opts.limit) qs.set('limit', String(opts.limit));
+  if (opts.allowDifferentRepository) qs.set('allowDifferentRepository', 'true');
+  return apiFetch<BuildComparison>(`/v1/builds/comparison?${qs.toString()}`);
+};
+
+/** The results changed since the cursor was given: the comparison is read again from the start. */
+export const comparisonChanged = (err: unknown): boolean =>
+  (err as ApiError | null)?.status === 409 && (err as ApiError).code === 'comparison_changed';
 
 export const fetchSessionTestCases = (sessionId: string): Promise<SessionTestCase[]> =>
   apiFetch<{ testCases: SessionTestCase[] }>(

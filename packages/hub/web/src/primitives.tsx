@@ -10,6 +10,7 @@ import type {
 import { useEffect, useId, useRef, useState } from 'react';
 import {
   Bandage,
+  GitCompareArrows,
   Battery,
   CalendarClock,
   Camera,
@@ -144,6 +145,7 @@ export const IconMore = lucide(Ellipsis);
 export const IconSpark = lucide(Sparkles);
 export const IconBolt = lucide(Zap);
 export const IconHeal = lucide(Bandage);
+export const IconCompare = lucide(GitCompareArrows);
 export const IconVideo = lucide(Video);
 export const IconCamera = lucide(Camera);
 export const IconClock = lucide(Clock);
@@ -275,6 +277,8 @@ export interface CountChip {
   label: string;
   /** Left out while it is not known yet. */
   count?: number;
+  /** In a CountTabs row, what stands in the number's place on a tab that counts nothing. */
+  mark?: ReactNode;
   /** A status dot beside the word; none for "All". */
   tone?: StateTone;
 }
@@ -322,6 +326,18 @@ export const CountChips = ({
     })}
   </div>
 );
+
+/** A count in words beside its state's dot, for a line of them ("3 failed"). */
+export function CountWord({ tone, children }: { tone: StateTone; children: ReactNode }) {
+  return (
+    <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+      <StatusDot color={STATE_COLOR[tone]} size={8} />
+      <span style={tone === 'error' ? { color: 'var(--state-error-text)' } : undefined}>
+        {children}
+      </span>
+    </span>
+  );
+}
 
 /**
  * A list's counts that are also its filters (docs/spec/design-system.md, Layout): each tab is
@@ -389,7 +405,9 @@ export const CountTabs = ({
                   on ? 'text-ink' : 'text-text-secondary group-hover:text-ink'
                 }`}
               >
-                {o.count !== undefined ? (
+                {o.mark ? (
+                  <span className="flex h-7 items-center">{o.mark}</span>
+                ) : o.count !== undefined ? (
                   o.count.toLocaleString()
                 ) : (
                   <span className="skeleton align-middle" style={{ width: 28, height: 20 }} />

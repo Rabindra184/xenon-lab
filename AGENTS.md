@@ -565,7 +565,10 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   build drops the name), shows its source (`info`) and, when `tests` is not null, a Tests tab
   (first, before Sessions) read from
   `GET /xenon/api/v1/builds/test-cases`, each test opening its sessions at its window
-  (`SessionEvidence` `at`); `GET /builds` also lists builds with only test cases or information.
+  (`SessionEvidence` `at`); its Insights tab (`screens/BuildInsights.tsx`, words and rules in
+  `testInsightsModel.ts`) compares it with a chosen baseline (ADR-0064) and is in the address
+  (`&tab=insights&baseline=<name>&change=<change>`); `GET /builds` also lists
+  builds with only test cases or information.
 - **Test cases and build traceability** (ADR-0061, `packages/hub/src/testcases/`,
   `routers/v1-build.router.ts`): a `Build` carries its commit, branch, pull request, repository and
   CI run (`xenon:buildInfo` or `PUT /builds/info`); a test case (`test_cases`) is one attempt of a

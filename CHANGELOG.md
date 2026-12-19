@@ -11,7 +11,11 @@ version, set from the release tag (`.github/workflows/release.yml`).
   for every test and variant (new failures, still failing, recovered, added, not observed and so
   on), with totals, pass rates over the tests both builds have a verdict for, and filters (ADR-0064).
   What a team pool hides is left out, as in the Tests list. `XENON_COMPARISON_TIMEOUT_MS` (10000) and
-  `XENON_COMPARISON_CONCURRENCY` (4) bound it. There is no dashboard page for it yet.
+  `XENON_COMPARISON_CONCURRENCY` (4) bound it.
+- **Insights on a build's page**: choose another build as the baseline and see which tests need
+  attention, which were not observed or newly skipped, and which recovered. A test opens on its
+  attempts in both builds and the sessions they ran on. The comparison is in the page's address,
+  so it can be linked and reloaded.
 - `GET /xenon/api/v1/builds/test-cases` takes `testCase`, one test id exactly.
 
 ### Changed

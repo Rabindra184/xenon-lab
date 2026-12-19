@@ -208,7 +208,8 @@ inside the dashboard.
   closing one is a history entry, and an id the viewer cannot see, or that does not exist, opens
   the page alone and drops the id. A build's page is addressed by its name in the query
   (`#/builds?name=<name>`, never in the path: a name is any text), with the same rules; the top
-  bar's trail names the build, and its "Builds" crumb leads back to the list. Opening a bare `/xenon/` shows the
+  bar's trail names the build, and its "Builds" crumb leads back to the list. Its comparison with
+  another build follows the name (`&tab=insights&baseline=<name>&change=<change>`). Opening a bare `/xenon/` shows the
   last page this browser showed, and a sign-in through Microsoft or another provider (which comes
   back to a bare `/xenon/`) opens on the page its link named; an `org=` a sign-in link carried in the
   hash stays in it. Hash routes that are not pages (`#/wall`, share, consent,

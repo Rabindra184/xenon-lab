@@ -96,35 +96,48 @@ export function sourceParts(info: BuildInfo | null | undefined): {
 }
 
 /** The Hub's page, and the most it gives at once. */
-const PAGE = 50;
+export const PAGE = 50;
 const PAGE_MAX = 200;
 /** How often a list that keeps changing is begun again before its error is shown. */
 const RESTARTS = 3;
 
 /**
- * Reads a list that changed from its start, as far as was shown and one page more, so "Show more"
- * never shows less. It may change again meanwhile: then from the start once more, a few times.
+ * Reads a list that changed from its start until it has `want` rows. It may change again
+ * meanwhile: then from the start once more, a few times. `first` is the first page of the reading
+ * whose rows are given, for what a page says beside its rows.
  */
+export async function readListAgain<P extends { next: string | null }, R>(
+  fetchPage: (opts: { cursor: string | null; limit: number }) => Promise<P>,
+  rowsOf: (page: P) => R[],
+  want: number,
+  changed: (err: unknown) => boolean,
+): Promise<{ first: P; rows: R[]; next: string | null }> {
+  for (let restart = 0; ; restart++) {
+    try {
+      const first = await fetchPage({ cursor: null, limit: Math.min(want, PAGE_MAX) });
+      let rows = rowsOf(first);
+      let next = first.next;
+      while (next && rows.length < want) {
+        const limit = Math.min(want - rows.length, PAGE_MAX);
+        const page = await fetchPage({ cursor: next, limit });
+        rows = [...rows, ...rowsOf(page)];
+        next = page.next;
+      }
+      return { first, rows, next };
+    } catch (err) {
+      if (!changed(err) || restart >= RESTARTS) throw err;
+    }
+  }
+}
+
+/** A build's tests read again as far as was shown and one page more: "Show more" never shows less. */
 export async function readAgain(
   fetchPage: (opts: { cursor: string | null; limit: number }) => Promise<TestPage>,
   shown: number,
   changed: (err: unknown) => boolean,
 ): Promise<TestPage> {
-  for (let restart = 0; ; restart++) {
-    try {
-      let tests: TestRow[] = [];
-      let next: string | null = null;
-      do {
-        const limit = Math.min(shown + PAGE - tests.length, PAGE_MAX);
-        const page: TestPage = await fetchPage({ cursor: next, limit });
-        tests = [...tests, ...page.tests];
-        next = page.next;
-      } while (next && tests.length < shown + PAGE);
-      return { tests, next };
-    } catch (err) {
-      if (!changed(err) || restart >= RESTARTS) throw err;
-    }
-  }
+  const { rows, next } = await readListAgain(fetchPage, (p) => p.tests, shown + PAGE, changed);
+  return { tests: rows, next };
 }
 
 /**

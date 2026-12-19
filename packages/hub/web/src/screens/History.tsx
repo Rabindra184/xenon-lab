@@ -6,6 +6,7 @@ import type { CSSProperties, ReactNode } from 'react';
 import {
   Btn,
   CountTabs,
+  CountWord,
   STATE_COLOR,
   StatusDot,
   EmptyState,
@@ -13,6 +14,7 @@ import {
   IconBuilds,
   IconChevDown,
   IconChevUp,
+  IconCompare,
   IconCopy,
   IconDownload,
   IconSearch,
@@ -34,6 +36,7 @@ import { Player } from './RecordingPlayer';
 import { PerformanceTrend } from './PerformanceTrend';
 import { BuildSource } from './BuildSource';
 import { TestsList } from './BuildTests';
+import { BuildInsights } from './BuildInsights';
 import {
   downloadRuns,
   fetchFailedRuns,
@@ -50,6 +53,8 @@ import { buildKey, padDays } from '../runModel';
 import { testCountParts } from '../testResultsModel';
 import { deletedIn, failureWords, manualStatus } from '../manualSessionModel';
 import { formatDur, relTime } from '../format';
+import type { InsightsPlace } from '../routing';
+import { toast } from '../toast';
 
 type Period = '24h' | '7d' | '30d' | 'all';
 const PERIODS: [Period, string][] = [
@@ -525,10 +530,12 @@ function useRunPages(filter: RunFilter, refresh = 0) {
  */
 function useLinkedRun(id: string | null, loaded: RunSession[], loading: boolean) {
   const [found, setFound] = useState<{ id: string; session: RunSession | null } | null>(null);
+  const [failedId, setFailedId] = useState<string | null>(null);
   const onPage = id !== null && loaded.some((s) => s.id === id);
   useEffect(() => {
     if (!id || onPage || loading || found?.id === id) return;
     let live = true;
+    setFailedId(null);
     // Any origin: a link may name a kept manual session while the list shows tests.
     fetchRunPage({ q: id, origin: 'all' }, null, 20)
       .then((page) => {
@@ -536,6 +543,7 @@ function useLinkedRun(id: string | null, loaded: RunSession[], loading: boolean)
       })
       .catch(() => {
         // Unreachable is not "not there": leave the id in place and show no panel.
+        if (live) setFailedId(id);
       });
     return () => {
       live = false;
@@ -545,6 +553,7 @@ function useLinkedRun(id: string | null, loaded: RunSession[], loading: boolean)
   return {
     session: mine ? found.session : null,
     missing: mine && !onPage && found.session === null,
+    unreachable: id !== null && !onPage && !mine && failedId === id,
   };
 }
 
@@ -593,6 +602,7 @@ function SessionTable({
   openId: linkedId,
   openAt,
   onOpenChange,
+  onUnreachable,
   refresh,
   listHidden,
 }: {
@@ -612,6 +622,8 @@ function SessionTable({
   /** The session whose evidence is open, when the address bar holds it (`#/sessions/<id>`). */
   openId?: string | null;
   onOpenChange?: (id: string | null, opts?: { replace?: boolean }) => void;
+  /** The open session is not on the page and could not be looked up (the Hub did not answer). */
+  onUnreachable?: () => void;
   /** Opens the live inspector attached to a running session, read only (ADR-0042). */
   onInspect?: (session: V1Session) => void;
   /** Inside one build, its name on every row says nothing. */
@@ -644,6 +656,9 @@ function SessionTable({
   useEffect(() => {
     if (linked && openId && linkedRun.missing) onOpenChange(null, { replace: true });
   }, [linked, openId, linkedRun.missing, onOpenChange]);
+  useEffect(() => {
+    if (linkedRun.unreachable) onUnreachable?.();
+  }, [linkedRun.unreachable, onUnreachable]);
   const linkStyle: CSSProperties = {
     background: 'none',
     border: 0,
@@ -1370,9 +1385,18 @@ export function SessionsPage({
 export function BuildsPage({
   open,
   onOpenChange,
+  insights,
+  onInsightsChange,
 }: {
   open: string | null;
   onOpenChange: (name: string | null, opts?: { replace?: boolean }) => void;
+  /** The open build's comparison, when the address names one. */
+  insights: InsightsPlace | null;
+  onInsightsChange: (
+    build: string,
+    place: InsightsPlace | null,
+    opts?: { replace?: boolean },
+  ) => void;
 }) {
   return open ? (
     <BuildView
@@ -1380,6 +1404,8 @@ export function BuildsPage({
       name={open}
       onBack={() => onOpenChange(null)}
       onMissing={() => onOpenChange(null, { replace: true })}
+      insights={insights}
+      onInsightsChange={(place, opts) => onInsightsChange(open, place, opts)}
     />
   ) : (
     <BuildList onOpen={onOpenChange} />
@@ -1661,33 +1687,30 @@ function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
 }
 
 /** A count and its state: a dot and words, the count in the state's text colour when it failed. */
-function CountWord({ tone, children }: { tone: StateTone; children: ReactNode }) {
-  return (
-    <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-      <StatusDot color={STATE_COLOR[tone]} size={8} />
-      <span style={tone === 'error' ? { color: 'var(--state-error-text)' } : undefined}>
-        {children}
-      </span>
-    </span>
-  );
-}
-
-type BuildTab = 'tests' | 'sessions';
+type BuildTab = 'tests' | 'sessions' | 'insights';
 
 function BuildView({
   name,
   onBack,
   onMissing,
+  insights,
+  onInsightsChange,
 }: {
   name: string;
   onBack: () => void;
   /** The address named a build that does not exist, or that this viewer cannot see. */
   onMissing: () => void;
+  /** The Insights tab, in the address: it is the tab shown whenever this is set. */
+  insights: InsightsPlace | null;
+  onInsightsChange: (place: InsightsPlace | null, opts?: { replace?: boolean }) => void;
 }) {
   const [build, setBuild] = useState<BuildSummary | null>(null);
   const [error, setError] = useState<Error | null>(null);
   // Tests lead when the build has any; until it is read, neither is chosen.
-  const [chosenTab, setTab] = useState<BuildTab | null>(null);
+  const [chosenTab, setChosenTab] = useState<BuildTab | null>(null);
+  // Nothing is compared until the tab is opened; after that it stays as it was left.
+  const lastInsights = useRef<InsightsPlace | null>(null);
+  if (insights) lastInsights.current = insights;
   const [status, setStatus] = useState('');
   const [device, setDevice] = useState('');
   const [tag, setTag] = useState<string | null>(null);
@@ -1699,10 +1722,26 @@ function BuildView({
   // The session whose evidence is open, and the moment to open it at (a test's start, from the
   // Tests list); a row of the sessions table opens it plainly.
   const [open, setOpen] = useState<{ id: string; at: string | null } | null>(null);
+  // What opened the evidence gets the focus back when it closes, so the list is where it was.
+  const opener = useRef<HTMLElement | null>(null);
+  const openEvidence = useCallback((id: string, at: string | null) => {
+    opener.current = document.activeElement as HTMLElement | null;
+    setOpen({ id, at });
+  }, []);
   const onOpenChange = useCallback(
-    (id: string | null) => setOpen(id ? { id, at: null } : null),
-    [],
+    (id: string | null, opts?: { replace?: boolean }) => {
+      if (id) return openEvidence(id, null);
+      // Closed by the list, not by a person: the session was not there to show.
+      if (opts?.replace) toast('This session was removed, or you cannot see it', 'error');
+      setOpen(null);
+      if (opener.current?.isConnected) opener.current.focus();
+    },
+    [openEvidence],
   );
+  const onUnreachable = useCallback(() => {
+    toast('The session could not be opened. Try again.', 'error');
+    setOpen(null);
+  }, []);
   const missing = useRef(onMissing);
   missing.current = onMissing;
   useEffect(() => {
@@ -1788,7 +1827,15 @@ function BuildView({
   const r = build ? rate(build.passed, build.failed) : null;
   const reasons = whole?.failureCategories ?? [];
   const tests = build?.tests ?? null;
-  const tab: BuildTab = tests ? (chosenTab ?? 'tests') : 'sessions';
+  const tab: BuildTab = insights ? 'insights' : tests ? (chosenTab ?? 'tests') : 'sessions';
+  const setTab = (to: BuildTab) => {
+    if (to === 'insights') {
+      onInsightsChange(lastInsights.current ?? { baseline: null, change: null });
+      return;
+    }
+    setChosenTab(to);
+    if (insights) onInsightsChange(null);
+  };
   const dt = 'text-text-muted';
   const dd = 'm-0 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1';
 
@@ -1924,33 +1971,35 @@ function BuildView({
       )}
 
       {build && (
-        <Panel
-          noPad
-          title={tests ? undefined : 'Sessions'}
-          style={{ ...sectionStyle, minWidth: 0 }}
-        >
-          {tests && (
-            <CountTabs
-              label="Tests or sessions"
-              value={tab}
-              onChange={(v) => setTab(v as BuildTab)}
-              options={[
-                { key: 'tests', label: 'Tests', count: tests.total },
-                { key: 'sessions', label: 'Sessions', count: build.total },
-              ]}
-            />
-          )}
-          {/* Both stay mounted: an opened test, a filter and a scrolled list survive a look at the other. */}
+        <Panel noPad style={{ ...sectionStyle, minWidth: 0 }}>
+          {/* Insights also without a test: the build's report may be what did not arrive. */}
+          <CountTabs
+            label="Tests, sessions or insights"
+            value={tab}
+            onChange={(v) => setTab(v as BuildTab)}
+            options={[
+              ...(tests ? [{ key: 'tests', label: 'Tests', count: tests.total }] : []),
+              { key: 'sessions', label: 'Sessions', count: build.total },
+              { key: 'insights', label: 'Insights', mark: <IconCompare size={20} /> },
+            ]}
+          />
+          {/* All stay mounted: an opened test, a filter and a scrolled list survive a look at another. */}
           {tests && (
             <div role="tabpanel" aria-label="Tests" hidden={tab !== 'tests'}>
-              <TestsList build={name} onOpenSession={(id, at) => setOpen({ id, at })} />
+              <TestsList build={name} onOpenSession={openEvidence} />
             </div>
           )}
-          <div
-            role={tests ? 'tabpanel' : undefined}
-            aria-label={tests ? 'Sessions' : undefined}
-            hidden={tab !== 'sessions'}
-          >
+          {lastInsights.current && (
+            <div role="tabpanel" aria-label="Insights" hidden={tab !== 'insights'}>
+              <BuildInsights
+                build={name}
+                place={lastInsights.current}
+                onPlaceChange={onInsightsChange}
+                onOpenSession={openEvidence}
+              />
+            </div>
+          )}
+          <div role="tabpanel" aria-label="Sessions" hidden={tab !== 'sessions'}>
             {/* No overflow clipping here: the filter menus hang below the toolbar. */}
             <div className="flex flex-wrap items-center gap-2 border-b border-line p-3">
               <FilterPill
@@ -1985,7 +2034,7 @@ function BuildView({
               {tag && <ActiveFilter label="Tag" value={tag} onClear={() => setTag(null)} />}
             </div>
           </div>
-          {/* Outside the hidden panel: a session opened from a test shows its evidence over Tests. */}
+          {/* Outside the hidden panel: a session opened from a test shows its evidence over its tab. */}
           <SessionTable
             filter={filter}
             onTag={setTag}
@@ -1994,6 +2043,7 @@ function BuildView({
             openId={open?.id ?? null}
             openAt={open?.at ?? null}
             onOpenChange={onOpenChange}
+            onUnreachable={onUnreachable}
             empty={<EmptyState icon={IconSessions} title="No sessions match" compact />}
           />
         </Panel>
