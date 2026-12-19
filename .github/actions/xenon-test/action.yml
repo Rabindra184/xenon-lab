@@ -37,8 +37,8 @@ runs:
       shell: bash
       working-directory: ${{ github.action_path }}/../../..
       run: |
-        npx --yes pnpm@9.0.0 install --frozen-lockfile --ignore-scripts --filter @xenon-device-management/cli
-        npx --yes pnpm@9.0.0 --filter @xenon-device-management/cli build
+        npx --yes pnpm@10.34.10 install --frozen-lockfile --ignore-scripts --filter @xenon-device-management/cli
+        npx --yes pnpm@10.34.10 --filter @xenon-device-management/cli build
 
     # Inputs reach the shell through the environment, never by substitution into the script.
     - name: Run the tests

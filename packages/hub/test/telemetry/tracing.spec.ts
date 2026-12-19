@@ -29,8 +29,9 @@ const TP = `00-${TRACE}-${PARENT}-01`;
 
 describe('tracing on the v1 path', () => {
   const exporter = new InMemorySpanExporter();
-  const provider = new BasicTracerProvider();
-  provider.addSpanProcessor(new SimpleSpanProcessor(exporter));
+  const provider = new BasicTracerProvider({
+    spanProcessors: [new SimpleSpanProcessor(exporter)],
+  });
   before(() => trace.setGlobalTracerProvider(provider));
   after(() => trace.disable());
   beforeEach(() => exporter.reset());
@@ -81,8 +82,8 @@ describe('tracing on the v1 path', () => {
     span.end();
     const [cmd, session] = exporter.getFinishedSpans();
     expect(cmd.name).to.equal('xenon.command /element');
-    expect(cmd.parentSpanId).to.equal(session.spanContext().spanId);
-    expect(session.parentSpanId).to.equal(PARENT);
+    expect(cmd.parentSpanContext?.spanId).to.equal(session.spanContext().spanId);
+    expect(session.parentSpanContext?.spanId).to.equal(PARENT);
     expect(cmd.status.code).to.equal(SpanStatusCode.ERROR);
     expect(cmd.attributes).to.include({
       'http.response.status_code': 404,

@@ -1,6 +1,8 @@
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { expect } from 'chai';
 import { trace } from '@opentelemetry/api';
-import { SeverityNumber } from '@opentelemetry/api-logs';
+import { SeverityNumber, logs } from '@opentelemetry/api-logs';
 import { InMemoryLogRecordExporter, type ReadableLogRecord } from '@opentelemetry/sdk-logs';
 import { createLogger } from '../../src/logger';
 import {
@@ -133,6 +135,31 @@ describe('OTLP log export', () => {
     expect(await exported()).to.have.length(0);
   });
 
+  it('sends nothing a library logs through the global logs API to the collector', async () => {
+    // The SDK would build its own global log exporter from the environment (otlp when
+    // OTEL_LOGS_EXPORTER is unset, at OTEL_EXPORTER_OTLP_LOGS_ENDPOINT), unredacted.
+    const paths: string[] = [];
+    const collector = http.createServer((req, res) => {
+      paths.push(req.url ?? '');
+      req.resume();
+      req.on('end', () => res.end());
+    });
+    await new Promise<void>((resolve) => collector.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${(collector.address() as AddressInfo).port}`;
+    const savedLogsEndpoint = process.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT;
+    process.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT = `${url}/v1/logs`;
+    try {
+      start(url);
+      logs.getLogger('some-library').emit({ body: 'password=hunter2' });
+      await shutdownTelemetry();
+      expect(paths.filter((p) => p.startsWith('/v1/logs'))).to.deep.equal([]);
+    } finally {
+      if (savedLogsEndpoint === undefined) delete process.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT;
+      else process.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT = savedLogsEndpoint;
+      await new Promise((resolve) => collector.close(resolve));
+    }
+  });
+
   it('exports nothing with OTEL_LOGS_EXPORTER=otlp but no endpoint', async () => {
     process.env.OTEL_LOGS_EXPORTER = 'otlp';
     start(undefined);
@@ -253,15 +280,17 @@ describe('OTLP log export', () => {
     console.warn = (line: string) => void warnings.push(line);
     try {
       const log = createLogger('Flood');
-      // Synchronously, so no batch leaves before the queue fills.
-      for (let i = 0; i < LOG_BATCH.maxQueueSize + 52; i++) log.info(`line ${i}`);
+      // Synchronously: the first full batch leaves at once and its export holds the next ones
+      // back, so the queue then fills and the rest are dropped.
+      const sent = LOG_BATCH.maxQueueSize + LOG_BATCH.maxExportBatchSize;
+      for (let i = 0; i < sent + 52; i++) log.info(`line ${i}`);
       await shutdownTelemetry();
     } finally {
       Object.assign(console, saved);
     }
 
     const records = exporter.getFinishedLogRecords();
-    expect(records).to.have.length(LOG_BATCH.maxQueueSize);
+    expect(records).to.have.length(LOG_BATCH.maxQueueSize + LOG_BATCH.maxExportBatchSize);
     const counted = warnings
       .map((w) => /queue full: (\d+) record/.exec(w))
       .reduce((sum, m) => sum + (m ? Number(m[1]) : 0), 0);
