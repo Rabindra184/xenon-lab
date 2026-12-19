@@ -6,4 +6,14 @@
 # three months out. Trivy stops honouring an entry after expired_at, and
 # scripts/check-scan-ignores.sh fails CI on it, so each one is decided again rather than
 # forgotten. Prefer fixing: a bump, or a pnpm override in package.json within the same major.
-vulnerabilities: []
+vulnerabilities:
+  - id: CVE-2026-40345
+    purls:
+      - pkg:npm/deepmerge-ts@7.1.5
+    statement: >-
+      Stack exhaustion when deepmerge-ts merges a recursive object. Reached only through the
+      Prisma 6 CLI (@prisma/config), which uses it to merge a local prisma.config file; Xenon has
+      none, and the CLI runs only at build time and for `prisma migrate deploy` at start, never on
+      request data. The fix is in 8.x only, a major Prisma 6 does not take; Prisma 7 is its own
+      change.
+    expired_at: 2027-03-01

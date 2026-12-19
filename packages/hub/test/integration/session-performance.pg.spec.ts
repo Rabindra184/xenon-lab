@@ -62,16 +62,19 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
     // Every ended lease is cleaned before the device is free again (ADR-0013), as in the Hub.
     cleanup = new DeviceCleanupService({ db, gateway });
     cleanup.start(100);
+    const sessions = new LeasedSessionService({
+      leases: new LeaseService(db),
+      cleanup,
+      queue: new SessionQueue(db),
+      gateway,
+      history: new SessionHistory(db),
+    });
+    // As the Hub does: a cleaned device serves whoever waits for one.
+    cleanup.on('cleaned', () => void sessions.dispatch().catch(() => undefined));
     automation = new AutomationService({
       db,
       gateway,
-      sessions: new LeasedSessionService({
-        leases: new LeaseService(db),
-        cleanup,
-        queue: new SessionQueue(db),
-        gateway,
-        history: new SessionHistory(db),
-      }),
+      sessions,
       timeline: new CommandTimeline(db),
       history: new SessionHistory(db),
       performance,

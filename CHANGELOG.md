@@ -32,6 +32,10 @@ version, set from the release tag (`.github/workflows/release.yml`).
   and 4.7). Its configuration files are ES modules now (`web/vite.config.mts`,
   `web/postcss.config.mjs`), which Vite 8 and Node 24 load natively without a warning; nothing
   else in them changed. Vite is a build tool of `packages/hub/web` only, never in the Hub image.
+- **Prisma 6.19** (was 5.22), the Hub's database client and migration tool. No migration is needed
+  and the schema is unchanged. The Prisma CLI now brings `effect`, held at 3.22.1 or later by an
+  override, and `deepmerge-ts` 7, whose advisory (CVE-2026-40345) is triaged in
+  `.trivyignore.yaml`: only a local `prisma.config` file reaches it, and Xenon has none.
 - **The Hub image is about a third smaller** (1.17 GB, was 1.74 GB, on arm64). A `chown -R` of `/app`
   in its own layer stored the whole app twice; files now get their owner as they are added. The
   copy of Prisma's engines left in a download cache is gone too. The files in `/app` and their
@@ -44,9 +48,9 @@ version, set from the release tag (`.github/workflows/release.yml`).
   which fixes CVE-2026-59892 in the Jaeger propagator; the 2.x SDK would export what libraries
   log through the logs API, unredacted, so the Hub gives it no log processors (its own redacted
   log export is unchanged). zod 4 fixes GHSA-mrhx-c7xc-m3w5; the MCP tools' schemas no longer
-  say `additionalProperties: false`, and unknown keys are still stripped. `.trivyignore.yaml` is
-  now empty: those two entries and the nine for npm's bundled packages, which the image has not
-  shipped since it calls Prisma directly, are gone.
+  say `additionalProperties: false`, and unknown keys are still stripped. `.trivyignore.yaml`
+  loses those two entries and the nine for npm's bundled packages, which the image has not
+  shipped since it calls Prisma directly.
 
 ### Fixed
 

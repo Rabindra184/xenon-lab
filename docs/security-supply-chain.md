@@ -164,7 +164,8 @@ they are not scanned or pinned here.
 
 ## Cleared in v0.5 (2026-12-18)
 
-`.trivyignore.yaml` is empty: both gates pass with no exception.
+Every entry `.trivyignore.yaml` held was cleared. (Prisma 6 has since added one, for
+`deepmerge-ts`; the file says why.)
 
 - **OpenTelemetry 2.x** (2.12.2 and 0.223.3) carries the fixed Jaeger propagator. **zod 4**
   replaces zod 3; every package that used zod 3 accepts 4 as a peer. Vite moved to 6.4.6, then
