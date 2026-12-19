@@ -5,6 +5,13 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ## Unreleased
 
+### Fixed
+
+- **An iPhone waiting for its passcode is named as that.** iOS asks for the passcode on the phone
+  ("Enable UI Automation") before it lets WebDriverAgent or the input runner work. When nobody
+  entered it, the error suggested an expired profile or a locked phone; it now says to start again
+  and enter the passcode.
+
 ## 0.5.0 (2026-12-19)
 
 **Upgrading from 0.4.1.** Back up the database first (`docs/backup-and-restore.md`). The Hub applies
