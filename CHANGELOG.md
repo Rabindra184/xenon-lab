@@ -5,6 +5,12 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ## Unreleased
 
+### Fixed
+
+- **A build's Tests list no longer stops at a page that ends on a very long test id** (near 512
+  characters, in a script such as Japanese or Chinese). The Hub refused the cursor it had just given,
+  so the dashboard and `xenon builds tests` could not read the next page.
+
 ## 0.5.1 (2026-12-19)
 
 **Upgrading from 0.5.0.** No database migration and no new setting. Upgrade the Hub and its Nodes

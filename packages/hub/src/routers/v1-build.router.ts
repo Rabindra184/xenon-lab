@@ -245,7 +245,7 @@ export function makeV1BuildRouter(
       try {
         const scope = (await visibility?.runScope(req.principal!)) ?? null;
         const orgId = req.principal!.orgId;
-        if (!(await runs.build(orgId, name, scope))) {
+        if (!(await runs.canSee(orgId, name, scope))) {
           return res.status(404).json({ error: 'unknown build' });
         }
         res.json(
@@ -291,7 +291,7 @@ export function makeV1BuildRouter(
     const hidden = async (p: Principal, name: string): Promise<boolean> => {
       if (!(await runs.buildHasSessions(p.orgId, name))) return false;
       const scope = (await visibility?.runScope(p)) ?? null;
-      return (await runs.build(p.orgId, name, scope)) === null;
+      return !(await runs.canSee(p.orgId, name, scope));
     };
     mountReportRoutes(router, reports, hidden);
   }

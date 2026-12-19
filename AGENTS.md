@@ -585,6 +585,8 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `failed` ends `failed` / `test_failed` unless the test declared its own verdict or the DELETE
   names a `result` (`TestCaseService.failedForEnd`); crashes may still re-file it
   (`keepsHubCategory`). Text from a test goes through `testcases/text.ts` (NUL, surrogates, cuts).
+  Whether a caller may see a build is `buildSeen`, and what comparing two builds means is ADR-0064
+  (contracts pinned by `comparison-contract.pg.spec.ts`; comparison itself not built yet).
   Every read of test cases goes through `visibleTestCases` (`RunHistory.ts`): a new surface that
   names a test case's device or session link must ask `TeamVisibility` the same way. Lock order:
   the `Build` row (`FOR NO KEY UPDATE`, since `FOR UPDATE` deadlocks with the foreign key's
