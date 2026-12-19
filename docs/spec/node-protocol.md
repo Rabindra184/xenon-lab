@@ -305,7 +305,7 @@ Hub → Node: text `{"type":"input","fencing_token":"…","event":{…}}` with `
 key codes; the iOS Node maps 3 → Home, 187 → app switcher), `{kind:"text", text}`; and, for a
 device that lists `screen.scroll` or `screen.paste` (Android), `{kind:"scroll", x, y, dx, dy}`
 (wheel notches, right and up positive, at most 16 each way) and `{kind:"paste", text}` (at most
-5,000 characters; the Node records the device first and clears its clipboard at cleanup). And, to a Node
+5,000 characters; cleanup clears the clipboard). And, to a Node
 that lists `stream.keyframe` in `supported_commands`, `{"type":"stream.keyframe"}`: restart the
 encoder for a fresh config and keyframe (Android: scrcpy `RESET_VIDEO`), for a viewer that joined
 after the Hub's cache dropped an overlong group. It needs no lease; the Hub sends it at most every

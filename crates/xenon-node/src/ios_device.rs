@@ -14,7 +14,7 @@ use idevice::afc::AfcClient;
 use idevice::house_arrest::HouseArrestClient;
 use idevice::lockdown::LockdownClient;
 use idevice::provider::{IdeviceProvider, UsbmuxdProvider};
-use idevice::usbmuxd::{UsbmuxdAddr, UsbmuxdConnection};
+use idevice::usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdConnection};
 use idevice::IdeviceService;
 
 /// The lockdown domain of the accessibility switches.
@@ -79,6 +79,10 @@ pub trait IosDevice: Send + Sync {
         udid: &'a str,
         bundle_id: &'a str,
     ) -> BoxFuture<'a, Result<bool>>;
+    /// Whether the device is on its cable; true too when that cannot be told.
+    fn attached<'a>(&'a self, _udid: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async { true })
+    }
 }
 
 /// The attached device, through usbmuxd.
@@ -140,6 +144,21 @@ pub async fn health_values(udid: &str) -> Result<HealthValues> {
 }
 
 impl IosDevice for Usb {
+    fn attached<'a>(&'a self, udid: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            let Ok(mut mux) = UsbmuxdConnection::default().await else {
+                return true;
+            };
+            let Ok(devices) = mux.get_devices().await else {
+                return true;
+            };
+            // Not Wi-Fi: a phone also synced over it stays listed with its cable out.
+            devices
+                .iter()
+                .any(|d| d.udid == udid && matches!(d.connection_type, Connection::Usb))
+        })
+    }
+
     fn settings<'a>(&'a self, udid: &'a str) -> BoxFuture<'a, Result<Settings>> {
         Box::pin(async move {
             let mut client = lockdown(udid).await?;

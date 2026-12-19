@@ -300,7 +300,8 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
 - **Cleanup** (ADR-0013): every ended ownership lease leaves the device in `CLEANUP` with
   `cleanup_id` set; `DeviceCleanupService` sends `device.cleanup` to the Node and moves it to
   `AVAILABLE` on success, `QUARANTINED` on failure or timeout. `cleanup_id` stays set until a cleanup
-  succeeds, so an unplugged or unquarantined device comes back through `CLEANUP`. A device whose Node
+  succeeds, so an unplugged or unquarantined device comes back through `CLEANUP`. A Node answering
+  `device_unreachable` (gone mid-cleanup) is retried under a new `cleanup_id`, quarantined at the third. A device whose Node
   does not list `device.cleanup` (or has no Node) is quarantined, never returned unwiped
   (ADR-0013, amended 2026-12-18); one whose Node is revoked, has no row or is unset is quarantined
   whatever its connection, while an offline Node's devices wait for it. During a
@@ -603,10 +604,10 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   clipboard text are never stored, logged or audited. An iPhone's (iOS 17.4+, a Node with a
   runner configured) is read through CoreDevice (`ios_pasteboard.rs`), only under a lease the Node
   emptied it for at the grant, so it survives no lease.
-  Remote control also pastes (Android, a stream input event): the Node writes the device to
-  `<state>.pasted.json` before sending, and cleanup overwrites
-  its clipboard and reads that back or fails (`crates/xenon-node/src/pasted.rs`; a keyboard's own
-  history is not cleared). Anything new that puts text on a clipboard must do the same.
+  Remote control also pastes (Android, a stream input event). Every Android cleanup overwrites the
+  clipboard, whoever filled it, and reads that back or fails (`scrcpy::clear_clipboard`; a device
+  locked with a PIN answers no read, so there the write is enough; a keyboard's own history is not
+  cleared).
 - **Webhooks** (ADR-0028, `packages/hub/src/webhooks/v1/`): `/xenon/api/v1/webhooks`
   (`webhooks:manage`). Events go into the `webhook_deliveries` outbox through
   `xenon_webhook_enqueue`, in the transaction of the change: the `device_events_webhooks` trigger

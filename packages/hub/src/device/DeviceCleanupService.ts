@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { EventEmitter } from 'events';
 import {
   ConnectionState,
@@ -17,6 +18,8 @@ const log = createLogger('DeviceCleanupService');
 const NOW = `(now() AT TIME ZONE 'utc')`;
 /** Added to the command timeout: a claim older than both belongs to a Hub that died. */
 const CLAIM_GRACE_MS = 30_000;
+/** The Node's code for a device that was not there to clean, or went away while it was cleaned. */
+const DEVICE_UNREACHABLE = 'device_unreachable';
 /** Cleanup answers are the Hub's doing, even when a request's session end kicked the sweep. */
 const CLEANUP_ACTOR = { type: 'system', id: 'hub' };
 
@@ -53,8 +56,11 @@ interface Claimed {
 type Outcome =
   | { kind: 'clean'; detail: string }
   | { kind: 'failed'; reason: string }
-  /** Nothing is known: try again later. `counts` toward quarantine when the Node was there. */
-  | { kind: 'retry'; reason: string; counts: boolean };
+  /**
+   * Nothing is known: try again later. `counts` toward quarantine when the Node was there.
+   * `newRound` when the Node has stored this answer and would repeat it to the same id.
+   */
+  | { kind: 'retry'; reason: string; counts: boolean; newRound?: boolean };
 
 export interface CleanedEvent {
   deviceId: string;
@@ -308,6 +314,12 @@ export class DeviceCleanupService extends EventEmitter {
       }
       switch (err.code) {
         case 'failed':
+          // The cable was pulled, or an iPhone re-enumerated: seconds may pass before the Node
+          // reports it missing, so the connection state cannot be relied on to say so.
+          if (err.nodeCode === DEVICE_UNREACHABLE) {
+            return { kind: 'retry', reason: err.message, counts: true, newRound: true };
+          }
+          return { kind: 'failed', reason: err.message };
         case 'timeout':
           return { kind: 'failed', reason: err.message };
         case 'rejected':
@@ -356,6 +368,7 @@ export class DeviceCleanupService extends EventEmitter {
         const attempts = row.attempts + (outcome.counts ? 1 : 0);
         if (attempts < this.maxInconclusive) {
           await this.update(tx, device.id, row.state, {
+            ...(outcome.newRound ? { cleanupId: randomUUID() } : {}),
             attempts,
             notBefore: this.retryDelayMs,
           });
@@ -398,7 +411,8 @@ export class DeviceCleanupService extends EventEmitter {
     deviceId: string,
     state: DeviceState,
     change: {
-      cleanupId?: null;
+      /** null closes the round; a string opens another in its place; absent leaves it. */
+      cleanupId?: string | null;
       attempts: number;
       /** null clears it; a number is a delay from now. */
       notBefore: number | null;
@@ -408,7 +422,7 @@ export class DeviceCleanupService extends EventEmitter {
     await tx.$queryRawUnsafe(
       `UPDATE "Device"
           SET lifecycle_state = $2,
-              cleanup_id = CASE WHEN $3::boolean THEN NULL ELSE cleanup_id END,
+              cleanup_id = CASE WHEN $3::boolean THEN $7::text ELSE cleanup_id END,
               cleanup_attempts = $4,
               cleanup_not_before = CASE WHEN $5::double precision IS NULL THEN NULL
                 ELSE ${NOW} + ($5::double precision * interval '1 millisecond') END,
@@ -417,10 +431,11 @@ export class DeviceCleanupService extends EventEmitter {
         WHERE id = $1`,
       deviceId,
       state,
-      change.cleanupId === null,
+      change.cleanupId !== undefined,
       change.attempts,
       change.notBefore,
       change.reason ?? null,
+      change.cleanupId ?? null,
     );
   }
 }

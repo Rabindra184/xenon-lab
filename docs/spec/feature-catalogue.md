@@ -132,7 +132,7 @@ engine or WDA screenshots.
 | CTRL-011 | Control ownership and timeout    | P0  | 🟡     | 2-minute lease renewed by the viewer                                                                                                           |
 | CTRL-012 | Audit manual interactions        | P1  | ✅     | `control.take` / `control.release` per viewer (ADR-0014), kept after a manual session's purge; individual inputs are not recorded              |
 | CTRL-013 | Several users requesting control | P1  | 🟡     | second request refused; hand-over ⬜                                                                                                           |
-| CTRL-014 | Remote clipboard                 | P2  | 🟡     | read on Android and iPhone (ADR-0029); paste is Android's, cleared at cleanup; iOS paste ⬜                                                    |
+| CTRL-014 | Remote clipboard                 | P2  | 🟡     | read on Android and iPhone (ADR-0029); paste is Android's; Android's is cleared at cleanup; iOS paste ⬜                                       |
 | CTRL-015 | Keyboard shortcuts               | P2  | ⬜     |                                                                                                                                                |
 | CTRL-016 | Remote lock and unlock           | P2  | ⬜     | was on the legacy path only and went with it (XEN-070); not on the v1 path                                                                     |
 | CTRL-017 | Manual session retention         | P1  | ✅     | manual sessions silent and unlisted until the tester keeps them, purged after a grace (ADR-0059)                                               |

@@ -7,7 +7,6 @@ use crate::config::Config;
 use crate::ios::{self, InputRunner};
 use crate::leases::LeaseBook;
 use crate::mp4::{sps_dimensions, ParameterSets};
-use crate::pasted::Pastes;
 use crate::scrcpy::{self, ACTION_DOWN, ACTION_MOVE, ACTION_UP};
 use anyhow::{anyhow, bail, Context, Result};
 use futures_util::{SinkExt, StreamExt};
@@ -77,7 +76,6 @@ pub struct Streams {
     ios_runner_gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     book: Arc<Mutex<LeaseBook>>,
     inventory: watch::Receiver<Vec<ReportedDevice>>,
-    pastes: Arc<Pastes>,
 }
 
 /// The media channel prefix on the same Hub as the Node endpoint.
@@ -131,14 +129,7 @@ impl Streams {
             ios_runners: Mutex::new(HashMap::new()),
             book,
             inventory,
-            pastes: Arc::new(Pastes::in_memory()),
         }
-    }
-
-    /// Where pasted-into devices are recorded for cleanup.
-    pub fn with_pastes(mut self, pastes: Arc<Pastes>) -> Self {
-        self.pastes = pastes;
-        self
     }
 
     /// The credential the media channel authenticates with; set once the Hub welcomes the Node.
@@ -441,14 +432,6 @@ impl Streams {
                                 let Some(event) = streams.authorized_event(&udid, &text) else { continue };
                                 match &mut control {
                                     Control::Android { socket } => {
-                                        // Written down first, so cleanup clears the clipboard
-                                        // even if the Node restarts before the lease ends.
-                                        if matches!(event, InputEvent::Paste { .. }) {
-                                            if let Err(e) = streams.pastes.record(&udid) {
-                                                warn!(device = udid, error = %e, "not pasting: it could not be recorded for cleanup");
-                                                continue;
-                                            }
-                                        }
                                         let (width, height) = *size.lock().unwrap();
                                         write_control(socket, &android_bytes(event, width, height)).await?;
                                     }

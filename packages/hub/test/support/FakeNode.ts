@@ -201,6 +201,8 @@ export class FakeNode {
    * fails: report clean, report an error, refuse it, accept it and never answer, or say nothing.
    */
   cleanupBehaviour: 'ok' | 'error' | 'reject' | 'ack-only' | 'silent' = 'ok';
+  /** The code of a cleanup's error; `device_unreachable` is what a Node answers for an unplug. */
+  cleanupErrorCode = 'cleanup_failed';
   /** Delay before a cleanup result, to observe a device in CLEANUP. */
   cleanupDelayMs = 0;
   /** Each device.cleanup the fake ran (not replayed), in order. */
@@ -552,7 +554,7 @@ export class FakeNode {
         ? {
             command_id: command.command_id,
             status: 'error',
-            error: { code: 'cleanup_failed', message: 'simulated: uninstall failed' },
+            error: { code: this.cleanupErrorCode, message: 'simulated: uninstall failed' },
           }
         : {
             command_id: command.command_id,

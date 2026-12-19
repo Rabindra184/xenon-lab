@@ -515,6 +515,56 @@ const AFTER_RESTORE = path.resolve(__dirname, '../../../../scripts/backup/after-
     });
   });
 
+  it('a device the Node says is gone before it is reported missing is not quarantined', async () => {
+    node.cleanupBehaviour = 'error';
+    node.cleanupErrorCode = 'device_unreachable';
+    await report(['a']);
+    await endSession();
+    await settle();
+    // Still listed as connected: the Node reports an iPhone missing seconds after it left.
+    expect((await device('a')).connectionState).to.equal('CONNECTED');
+    expect(await stateOf('a')).to.equal(DeviceState.CLEANUP);
+
+    await report([]);
+    node.cleanupBehaviour = 'ok';
+    await report(['a']);
+    await settle();
+    expect(await stateOf('a')).to.equal(DeviceState.AVAILABLE);
+  });
+
+  it('a device that was gone for a moment is really cleaned again, not answered from memory', async () => {
+    node.cleanupBehaviour = 'error';
+    node.cleanupErrorCode = 'device_unreachable';
+    await report(['a']);
+    await endSession();
+    await settle();
+    expect(node.cleanups).to.have.length(1);
+    const first = (await device('a')).cleanupId;
+    expect(first).to.be.a('string');
+
+    // Back before its Node reported it missing. The Node repeats its stored answer to an id it
+    // has seen, so only a new one runs the cleanup.
+    node.cleanupBehaviour = 'ok';
+    await settle();
+    expect(node.cleanups).to.have.length(2);
+    expect(node.cleanups[1].command_id).to.not.equal(node.cleanups[0].command_id);
+    expect(await stateOf('a')).to.equal(DeviceState.AVAILABLE);
+  });
+
+  it('a device that stays unreachable while listed as connected is quarantined, still owing its cleanup', async () => {
+    node.cleanupBehaviour = 'error';
+    node.cleanupErrorCode = 'device_unreachable';
+    await report(['a']);
+    await endSession();
+    await settle();
+    await settle();
+    expect(await stateOf('a')).to.equal(DeviceState.CLEANUP);
+    await settle();
+    expect(await stateOf('a')).to.equal(DeviceState.QUARANTINED);
+    expect((await device('a')).cleanupId).to.be.a('string');
+    expect((await device('a')).stateReason).to.contain('device_unreachable');
+  });
+
   it('a lease that ends while the device is unplugged still gets its cleanup', async () => {
     await report(['a']);
     const session = (await sessions.create(ME, ANDROID)) as AllocatedSession;

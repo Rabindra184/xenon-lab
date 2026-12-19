@@ -61,6 +61,7 @@ cleared[] }`, or `error` with `device_unreachable`, `cleanup_failed`, `cleanup_t
 | `ok`                                                   | `CLEANUP_SUCCEEDED` → `AVAILABLE` (→ `RESERVED` if a reservation is still live) |
 | `failed` (Node ran it and reported an error)           | `CLEANUP_FAILED` → `QUARANTINED`, reason `cleanup failed: …`                    |
 | `timeout` (accepted, no result in time)                | `CLEANUP_FAILED` → `QUARANTINED`                                                |
+| `failed` with `device_unreachable`                     | as the next row, with a new `cleanup_id` each time (2026-12-19)                 |
 | `rejected`, `not_acknowledged`                         | stays `CLEANUP`; retried after 10 s; the 3rd such answer in a row quarantines   |
 | `node_offline`, `node_disconnected`                    | stays pending; retried; the Node going away makes the device `DISCONNECTED`     |
 | Node does not advertise `device.cleanup`               | `CLEANUP_FAILED` → `QUARANTINED` (amended 2026-12-18; was `CLEANUP_SUCCEEDED`)  |
@@ -547,3 +548,25 @@ reconnect, then unquarantine`). Before, revoking a Node made its devices `DISCON
   gets a round of its own on the new row (`DeviceRegistry.reconcile`), so it is cleaned before it
   is granted. Before, moving a revoked or unplugged Node's phone to another Node handed it out
   unwiped.
+
+## Addendum, 2026-12-19: a device unplugged during its cleanup
+
+Found by pulling cables (`docs/acceptance/2026-12-19-device-isolation-results.md`): an iPhone
+unplugged during its cleanup was quarantined, though "an unplugged device stays in `CLEANUP`" above.
+The Hub told an unplug from a failure by the connection state alone, and the Node reported the phone
+missing 11 s after the cleanup had failed for want of it. An Android phone escaped only when its
+cleanup failed after it was reported missing.
+
+- The Node asks, after any failed or overrun round, whether the device is still there (`adb
+get-state`; usbmuxd's list of USB devices, where a phone seen over Wi-Fi does not count) and then
+  answers `device_unreachable`, whatever step failed. If that cannot be told, the failure stands.
+- The Hub takes `device_unreachable` as nothing known: the device stays in `CLEANUP` and is tried
+  again after 10 s, and a third such answer in a row quarantines it, so a phone that is listed but
+  never reachable does not wait for good. Being reported missing starts the count afresh.
+- Each retry opens a round with a new `cleanup_id`: the Node answers an id it has seen from its
+  stored result, so the old one would repeat the failure without cleaning.
+- An older Hub with this Node, or the reverse, behaves as before.
+
+The iPhone's input runner, when it answers an empty screen size, is asked again for up to 15 s
+instead of failing the cleanup at the first (four cleanups that day, one of them a quarantine; why
+the phone answered so is not known). Its last answer is now in the error.
