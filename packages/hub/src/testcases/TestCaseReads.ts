@@ -14,6 +14,7 @@ import {
 } from '../session/RunHistory';
 import type { RunScope } from '../teams/TeamVisibility';
 import { TEST_ID_MAX } from './identity';
+import { bindingOf, decodeCursor, encodeCursor, fingerprintSql } from './listCursor';
 
 export const VERDICTS = ['passed', 'failed', 'skipped', 'not_run', 'running', 'unknown'] as const;
 export type Verdict = (typeof VERDICTS)[number];
@@ -22,17 +23,20 @@ export const TEST_PAGE_DEFAULT = 50;
 export const TEST_PAGE_MAX = 200;
 /** The longest text a Tests list is searched by. */
 export const TEST_QUERY_MAX = 100;
-/**
- * The longest cursor this list gives: JSON writes a UTF-16 unit of a test id in at most 6 bytes
- * (`\u0001`), the rest of the object is under 32, and base64 makes 4 characters of 3 bytes.
- */
-const CURSOR_MAX = Math.ceil(((TEST_ID_MAX * 6 + 32) * 4) / 3);
 
 /** A query the list cannot answer (a cursor it did not give, a verdict that is not one). */
 export class TestCaseQueryError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'TestCaseQueryError';
+  }
+}
+
+/** The list reads differently than when its cursor was given: page it again from the start. */
+export class TestListChanged extends Error {
+  constructor() {
+    super('The tests changed while they were paged; start again from the first page');
+    this.name = 'TestListChanged';
   }
 }
 
@@ -115,36 +119,6 @@ const LINK_STATUS = `CASE
     ELSE 'unknown'
   END`;
 
-type Cursor = { r: number; t: string };
-
-function encodeCursor(c: Cursor): string {
-  return Buffer.from(JSON.stringify(c)).toString('base64url');
-}
-
-function decodeCursor(text: string): Cursor {
-  const refuse = () => new TestCaseQueryError('cursor is not one this list gave');
-  if (text.length > CURSOR_MAX || !/^[A-Za-z0-9_-]+$/.test(text)) throw refuse();
-  let value: unknown;
-  try {
-    value = JSON.parse(Buffer.from(text, 'base64url').toString('utf8'));
-  } catch {
-    throw refuse();
-  }
-  const c = value as Partial<Cursor> | null;
-  if (
-    typeof c !== 'object' ||
-    c === null ||
-    Array.isArray(c) ||
-    ![0, 1, 2].includes(c.r as number) ||
-    typeof c.t !== 'string' ||
-    c.t.length > TEST_ID_MAX ||
-    c.t.includes('\u0000')
-  ) {
-    throw refuse();
-  }
-  return { r: c.r as number, t: c.t };
-}
-
 const iso = (d: Date | null): string | null => (d ? d.toISOString() : null);
 
 export class TestCaseReads {
@@ -153,7 +127,9 @@ export class TestCaseReads {
   /**
    * One page of a build's tests: a row per test id, failed first, then `unknown`/`not_run`,
    * then by test id. `status` keeps the rows with a variant of that verdict (all its variants
-   * shown); `q` is text in the test id. The cursor is the last row's place, opaque. A build the
+   * shown); `q` is text in the test id, `testCase` one id exactly. The order follows the live
+   * verdicts, so a cursor of a list that has since moved is `TestListChanged`: a test that fails
+   * while its build is paged would otherwise be on no page (docs/adr/0064). A build the
    * organisation does not have answers an empty page: whether it may be read at all is the
    * caller's to check (`buildSeen`).
    */
@@ -163,6 +139,7 @@ export class TestCaseReads {
     opts: {
       status?: string;
       q?: string;
+      testCase?: string;
       limit?: number;
       cursor?: string;
       scope: RunScope | null;
@@ -176,7 +153,17 @@ export class TestCaseReads {
     }
     // No test id holds a NUL, and Postgres refuses one in a text parameter.
     if (opts.q?.includes('\u0000')) throw new TestCaseQueryError('q must not hold a NUL');
-    const after = opts.cursor === undefined ? null : decodeCursor(opts.cursor);
+    if (opts.testCase !== undefined) {
+      const { length } = opts.testCase;
+      if (length === 0 || length > TEST_ID_MAX || opts.testCase.includes('\u0000')) {
+        throw new TestCaseQueryError(`testCase must be 1 to ${TEST_ID_MAX} characters, no NUL`);
+      }
+    }
+    const binding = bindingOf(buildName, opts.status ?? '', opts.q ?? '', opts.testCase ?? '');
+    const after = opts.cursor === undefined ? null : decodeCursor(opts.cursor, binding);
+    if (opts.cursor !== undefined && !after) {
+      throw new TestCaseQueryError('cursor is not one this list gave');
+    }
     // A limit that is no number (NaN, Infinity) takes the default rather than reaching the SQL.
     const asked = Number.isFinite(opts.limit)
       ? Math.trunc(opts.limit as number)
@@ -185,34 +172,37 @@ export class TestCaseReads {
 
     const ids = await buildIdsOf(this.db, orgId, buildName);
     if (ids.length === 0) return { tests: [], next: null };
-    const cte = visibleTestCases(orgId, ids, opts.scope);
+    const only = opts.testCase === undefined ? undefined : [opts.testCase];
+    const cte = visibleTestCases(orgId, ids, opts.scope, only);
     const params = cte.params;
     const p = (value: unknown) => {
       params.push(value);
       return `$${params.length}`;
     };
-    const conditions: string[] = [];
-    if (opts.status !== undefined) conditions.push(`bool_or(status = ${p(opts.status)})`);
-    const having = conditions.length ? `HAVING ${conditions.join(' AND ')}` : '';
-    const outer: string[] = [];
-    if (opts.q !== undefined && opts.q !== '') {
-      outer.push(`test_id ILIKE ${p(`%${likeLiteral(opts.q)}%`)}`);
-    }
-    if (after) {
-      const r = p(after.r);
-      const t = p(after.t);
-      outer.push(`(rank > ${r}::int OR (rank = ${r}::int AND test_id COLLATE "C" > ${t}::text))`);
-    }
-    const rows: Array<{ test_id: string; rank: number }> = await this.db.$queryRawUnsafe(
-      `WITH ${cte.sql}, ranked AS (
-         SELECT test_id, ${RANK} AS rank FROM newest GROUP BY test_id ${having}
-       )
-       SELECT test_id, rank FROM ranked
-        ${outer.length ? `WHERE ${outer.join(' AND ')}` : ''}
-        ORDER BY rank, test_id COLLATE "C"
-        LIMIT ${limit + 1}`,
-      ...params,
-    );
+    const having = opts.status ? `HAVING bool_or(status = ${p(opts.status)})` : '';
+    const matching = opts.q ? `WHERE test_id ILIKE ${p(`%${likeLiteral(opts.q)}%`)}` : '';
+    const place = after
+      ? `WHERE (rank, test_id COLLATE "C") > (${p(after.r)}::int, ${p(after.t)}::text)`
+      : '';
+    // The fingerprint is of the places alone: a verdict that moves nothing restarts nobody.
+    const found: Array<{ fingerprint: string; test_id: string | null; rank: number }> =
+      await this.db.$queryRawUnsafe(
+        `WITH ${cte.sql}, ranked AS (
+           SELECT test_id, ${RANK} AS rank FROM newest ${matching} GROUP BY test_id ${having}
+         ), page AS (
+           SELECT test_id, rank FROM ranked ${place}
+            ORDER BY rank, test_id COLLATE "C"
+            LIMIT ${limit + 1}
+         )
+         SELECT f.fingerprint, page.test_id, page.rank
+           FROM (SELECT ${fingerprintSql('test_id, rank')} AS fingerprint FROM ranked) f
+           LEFT JOIN page ON true
+          ORDER BY page.rank, page.test_id COLLATE "C"`,
+        ...params,
+      );
+    const { fingerprint } = found[0];
+    if (after && after.f !== fingerprint) throw new TestListChanged();
+    const rows = found.filter((r): r is typeof r & { test_id: string } => r.test_id !== null);
     const page = rows.slice(0, limit);
     const last = rows.length > limit ? page[page.length - 1] : null;
     return {
@@ -222,7 +212,9 @@ export class TestCaseReads {
         opts.scope,
         page.map((r) => r.test_id),
       ),
-      next: last ? encodeCursor({ r: last.rank, t: last.test_id }) : null,
+      next: last
+        ? encodeCursor({ h: binding, f: fingerprint, r: last.rank, t: last.test_id, v: '' })
+        : null,
     };
   }
 
@@ -300,13 +292,12 @@ export class TestCaseReads {
     testIds: string[],
   ): Promise<TestRow[]> {
     if (testIds.length === 0) return [];
-    const cte = visibleTestCases(orgId, ids, scope);
-    cte.params.push(testIds);
+    const cte = visibleTestCases(orgId, ids, scope, testIds);
     const attempts: any[] = await this.db.$queryRawUnsafe(
       `WITH ${cte.sql}
        SELECT id, test_id, suite, variant, attempt, status, source, started_at, duration_ms,
               failure_message, flaky
-         FROM cases WHERE test_id = ANY($${cte.params.length}::text[])
+         FROM cases
         ORDER BY variant COLLATE "C", attempt`,
       ...cte.params,
     );

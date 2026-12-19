@@ -1150,9 +1150,19 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
         }),
       );
       // Reports and build information write test cases (sessions:create); reads are the runs'.
+      const { TestInsights } = await import('./testcases/TestInsights');
+      const { comparisonLimitsFromEnv } = await import('./testcases/comparison');
+      const comparison = comparisonLimitsFromEnv(process.env);
+      for (const line of comparison.refused) log.warn(line);
       app.use(
         '/xenon/api/v1/builds',
-        makeV1BuildRouter(runs, visibility, { testCases }, testCaseReads),
+        makeV1BuildRouter(
+          runs,
+          visibility,
+          { testCases },
+          testCaseReads,
+          new TestInsights(db, comparison.limits),
+        ),
       );
       // What happens in the organisation, as it happens (ADR-0040): device states and sessions,
       // without what team pools hide from the viewer (ADR-0038).

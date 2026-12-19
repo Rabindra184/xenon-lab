@@ -1319,6 +1319,36 @@ describe('xenon commands against a fake Hub', () => {
       expect(r.out).to.match(/t\.flaky.*unknown flaky/);
     });
 
+    it('reads the list again from the start when it changed between pages, so a failure is not missed', async () => {
+      let changed = false;
+      hub.on('GET', `${V1}/builds/test-cases`, (req) => {
+        if (req.query.get('cursor') !== null) {
+          changed = true;
+          return { status: 409, body: { error: 'tests_changed', message: 'changed' } };
+        }
+        return changed
+          ? { body: { tests: [variantRow('t.late', 'failed')], next: null } }
+          : { body: { tests: [variantRow('t.ok', 'passed')], next: 'c2' } };
+      });
+      const r = await xenon(hub.url, ['builds', 'tests', '--build', 'b1', '--all', '--json']);
+      expect(r.code).to.equal(1);
+      expect(JSON.parse(r.out).map((t: any) => t.testCase)).to.deep.equal(['t.late']);
+      expect(hub.calls('GET', `${V1}/builds/test-cases`)).to.have.length(3);
+    });
+
+    it('fails rather than pass a build whose tests never stop changing', async () => {
+      hub.on('GET', `${V1}/builds/test-cases`, (req) =>
+        req.query.get('cursor') === null
+          ? { body: { tests: [variantRow('t.ok', 'passed')], next: 'c2' } }
+          : { status: 409, body: { error: 'tests_changed', message: 'The tests changed' } },
+      );
+      const r = await xenon(hub.url, ['builds', 'tests', '--build', 'b1']);
+      expect(r.code).to.equal(1);
+      expect(r.out).to.equal('');
+      expect(r.err).to.contain('The tests changed');
+      expect(hub.calls('GET', `${V1}/builds/test-cases`)).to.have.length(12);
+    });
+
     it('--all shows passed too, --status passes through, exit 0 with no failure, --json is raw', async () => {
       hub.on('GET', `${V1}/builds/test-cases`, {
         body: { tests: [variantRow('t.ok', 'passed')], next: null },

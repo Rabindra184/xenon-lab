@@ -130,8 +130,10 @@ report differs, the attempts the first stored are no longer free, and the tests 
 as new attempts. To finish a partial upload, send a file holding only the tests the Hub listed
 as ambiguous, with `--variant <name>`.
 
-`builds tests` exits 1 when any fetched variant's newest attempt is `failed`, else 0, so a CI step
-can gate on it. It decides over what was fetched, not what is shown. `--status` keeps a test with any variant of that verdict, so a test with a
+`builds tests` starts again, at most five times, when a verdict changes while it reads the pages,
+and then fails rather than leave a test out.
+
+It exits 1 when any fetched variant's newest attempt is `failed`, else 0, so a CI step can gate on it. It decides over what was fetched, not what is shown. `--status` keeps a test with any variant of that verdict, so a test with a
 passed and a failed variant is fetched and still fails the gate; the filter is a way to look, not
 to hide a failure from the gate. A report file is at most 10 MiB; the Hub accepts 30 uploads
 a minute per organisation.

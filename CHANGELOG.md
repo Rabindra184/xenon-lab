@@ -5,7 +5,26 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ## Unreleased
 
+### Added
+
+- **Compare two builds**: `GET /xenon/api/v1/builds/comparison?name=&baseline=` answers what changed
+  for every test and variant (new failures, still failing, recovered, added, not observed and so
+  on), with totals, pass rates over the tests both builds have a verdict for, and filters (ADR-0064).
+  What a team pool hides is left out, as in the Tests list. `XENON_COMPARISON_TIMEOUT_MS` (10000) and
+  `XENON_COMPARISON_CONCURRENCY` (4) bound it. There is no dashboard page for it yet.
+- `GET /xenon/api/v1/builds/test-cases` takes `testCase`, one test id exactly.
+
+### Changed
+
+- `GET /xenon/api/v1/builds/test-cases` answers `409 tests_changed` when a test moved in the list
+  since the cursor was given; start again without it. The dashboard does, and so does
+  `xenon builds tests` (at most five times). Upgrade the CLI with the Hub: an older one reports the
+  409 as an error and exits 1.
+
 ### Fixed
+
+- **`xenon builds tests` no longer passes a build with a failed test it never read.** A test that
+  failed while the list was being read could move to a page already passed, and the command exited 0.
 
 - **A build's Tests list no longer stops at a page that ends on a very long test id** (near 512
   characters, in a script such as Japanese or Chinese). The Hub refused the cursor it had just given,

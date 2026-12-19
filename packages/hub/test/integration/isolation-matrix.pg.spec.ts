@@ -256,6 +256,14 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
     }
 
     async function sdkLeaseOfA(): Promise<{ leaseId: string; leaseToken: string }> {
+      // This call answers at once instead of queueing, and the row before may have just ended a
+      // session: its phone is still being cleaned.
+      const deadline = Date.now() + 10_000;
+      for (;;) {
+        const device = await db.device.findFirst({ where: { udid: 'pixel-a' } });
+        if (device.lifecycleState === 'AVAILABLE' || Date.now() > deadline) break;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
       const res = await call('post', `${V1}/sdk/leases`, asA, {
         filters: { platform: 'android', udid: 'pixel-a' },
       });
@@ -1243,6 +1251,37 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
             'matrix-build-tc',
           );
           await endSession(res.body.sessionId);
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/builds/comparison`,
+        kind: 'by-id',
+        check: async () => {
+          for (const build of ['matrix-build-old', 'matrix-build-new']) {
+            const res = await call('post', `${V1}/sessions`, asA, {
+              capabilities: {
+                platformName: 'Android',
+                'appium:udid': 'pixel-a',
+                'xenon:build': build,
+                'xenon:testCase': 'Matrix#compared',
+              },
+              waitMs: 10_000,
+            });
+            expect(res.status, JSON.stringify(res.body)).to.equal(201);
+            await endSession(res.body.sessionId);
+          }
+          const path = (name: string, baseline: string) =>
+            `${V1}/builds/comparison?${new URLSearchParams({ name, baseline })}`;
+          const own = await call('get', path('matrix-build-new', 'matrix-build-old'), asA);
+          expect(own.status, JSON.stringify(own.body)).to.equal(200);
+          expect(own.body.rows.map((r: any) => r.testCase)).to.deep.equal(['Matrix#compared']);
+          await expectHiddenFromB('get', (x) => path(x, 'matrix-build-old'), 'matrix-build-new');
+          // Nor as the baseline of a build B may see.
+          await db.build.create({
+            data: { organizationId: ORG_B, name: 'matrix-build-b', branch: 'main' },
+          });
+          await expectHiddenFromB('get', (x) => path('matrix-build-b', x), 'matrix-build-old');
         },
       },
       {

@@ -468,15 +468,38 @@ Sessions grouped by `xenon:build` (or the plugin's `xe:build`). Any member may r
 addressed by its name in the query, never in the path (names may hold `/` or `%`); its sessions,
 totals and export are the session routes above with `?build=`.
 
-| Route          | Answers                                                                                                                                                                                              |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /`        | `{ builds, nextBefore, nextBeforeName }`, most recently active first; `?q=` (text in the name), `?since=` (a session started since), `?limit=` (1–200, 50), `?before=&beforeName=` for the next page |
-| `GET /by-name` | one build (`?name=`), or `404` when the organisation has no session in it                                                                                                                            |
+| Route             | Answers                                                                                                                                                                                                                            |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /`           | `{ builds, nextBefore, nextBeforeName }`, most recently active first; `?q=` (text in the name), `?since=` (a session started since), `?limit=` (1–200, 50), `?before=&beforeName=` for the next page                               |
+| `GET /by-name`    | one build (`?name=`), or `404` when the caller may see no session of it or, with no session at all, when it has neither test cases nor information                                                                                 |
+| `GET /test-cases` | `{ tests, next }`, failed first; `?name=`, `?status=`, `?q=` (text in the test id), `?testCase=` (one id exactly), `?limit=` (1–200, 50), `?cursor=`. `409 tests_changed` when a test moved in the list since the cursor was given |
+| `GET /comparison` | what changed since another build, below                                                                                                                                                                                            |
 
 A build: `{ name, status, total, passed, failed, running, other, startedAt, lastActivityAt }`;
 `status` is `running` while a session runs; else a test with a verdict decides (`failed` if a
 test's newest attempt failed, else `passed` if one passed), and with none the sessions do (`failed`
 if any failed, else `passed`); `other` when none has a verdict. Builds hold test runs only, never a manual session (ADR-0059).
+
+### `GET /comparison?name=&baseline=` (ADR-0064)
+
+The tests of `name` against those of `baseline`, one row per exact test id and variant on either
+side, each by the newest attempt the caller may see and with one of seven changes (`new_failure`,
+`still_failing`, `recovered`, `still_passing`, `added`, `not_observed`, `incomparable`). Also
+`?change=`, `?q=` (text in the test id), `?limit=` (1–200, 50) and `?cursor=`.
+
+- `keys` and `changes` are over the whole comparison whatever is filtered; `matching` counts what
+  the filters leave. `subcounts` are parts of `changes`, never added to them. `matched` compares the
+  two pass rates over the tests with a verdict on both sides only.
+- Each build answers `active` (a session running) and `incomplete` (tests left without a verdict
+  while none runs, or sessions that reported no test). `warnings` say when a repository is not
+  known or differs, and when a side has no test.
+- The whole answer is read at one moment, `observedAt`. A cursor of a comparison that has changed
+  is `409 comparison_changed`: start again without it.
+- `404 unknown_build` for either build, before anything is said of the two. Then `400 same_build`,
+  `409 ambiguous_build` (older builds that share a name) and `400 different_repository`, unless
+  `allowDifferentRepository=true`. `503 busy` with `Retry-After` when it takes longer than
+  `XENON_COMPARISON_TIMEOUT_MS` or `XENON_COMPARISON_CONCURRENCY` are being read; never a partial
+  answer.
 
 ## v1 session groups — `/xenon/api/v1/session-groups` (Built, XEN-130)
 

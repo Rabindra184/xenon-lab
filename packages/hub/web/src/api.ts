@@ -1165,6 +1165,10 @@ export const fetchBuildTests = (
   return apiFetch<TestPage>(`/v1/builds/test-cases?${qs.toString()}`);
 };
 
+/** The tests changed since the cursor was given: the list is read again from the start. */
+export const testsChanged = (err: unknown): boolean =>
+  (err as ApiError | null)?.status === 409 && (err as ApiError).code === 'tests_changed';
+
 export const fetchSessionTestCases = (sessionId: string): Promise<SessionTestCase[]> =>
   apiFetch<{ testCases: SessionTestCase[] }>(
     `/v1/sessions/${encodeURIComponent(sessionId)}/test-cases`,

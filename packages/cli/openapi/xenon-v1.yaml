@@ -3305,8 +3305,11 @@ paths:
         build.
 
         Errors: `400` a missing name, an unknown `status`, a `q` over 100 characters, a `limit`
-        that is not a positive whole number, a parameter given twice, or a cursor this list did
-        not give; `404` when `GET /builds/by-name` would answer 404.
+        that is not a positive whole number, a `testCase` that is empty or over 512 characters, a
+        parameter given twice, or a cursor this list did not give for these filters; `404` when
+        `GET /builds/by-name` would answer 404; `409 tests_changed` when a verdict moved a test
+        in the list, or one was added, since the cursor was given. Without that a test could be
+        on no page; start again without `cursor`.
       x-xenon-permissions: []
       parameters:
         - name: name
@@ -3321,6 +3324,10 @@ paths:
           in: query
           schema: { type: string, maxLength: 100 }
           description: Text in the test id
+        - name: testCase
+          in: query
+          schema: { type: string, minLength: 1, maxLength: 512 }
+          description: One test id, exactly
         - name: limit
           in: query
           schema: { type: integer, minimum: 1 }
@@ -3347,6 +3354,88 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /xenon/api/v1/builds/comparison:
+    get:
+      operationId: compareBuilds
+      tags: [Session history]
+      summary: Compare a build's tests with another build's
+      description: |
+        What changed from `baseline` to `name`, one row per test id and variant found on either
+        side, by the newest attempt on each that the caller may see. Each has exactly one change:
+
+        - `new_failure` passed, now failed; `still_failing`; `recovered` failed, now passed;
+          `still_passing`
+        - `added` not on the baseline (its verdict may be anything, `failed` too)
+        - `not_observed` on the baseline only. It may have been renamed, filtered out, not run, or
+          run where the caller cannot see it
+        - `incomparable` on both, but without a passed or failed verdict on one (skipped, say)
+
+        Test ids and variants match exactly; nothing is guessed from a similar name. Rows come in
+        the order new failures, added and failed, still failing, incomparable, not observed,
+        recovered, other added, still passing, then by test id and variant. `keys`, `changes`,
+        `subcounts` and `matched` are over the whole comparison whatever is filtered; `matching`
+        counts what the filters leave. `subcounts` are parts of `changes`: never add them.
+
+        Everything is of what the caller may see (team pools), so two people can read different
+        changes; nothing says whether something was hidden. The whole answer is read at one
+        moment. A build cannot say it is complete: `active` is a running session, `incomplete`
+        tests left without a verdict while no session the caller may see runs, or sessions that
+        reported no test. A build that has just begun can be both.
+
+        For the next page pass `next` as `cursor` with the same builds and filters. Any member.
+
+        Errors: `400` `bad_request` (a missing or repeated parameter, an unknown `change`),
+        `bad_cursor`, `same_build`, or `different_repository` (both builds name a repository and
+        they differ; `allowDifferentRepository=true` compares them); `404 unknown_build` when
+        either build is one `GET /builds/by-name` would not answer, the same for both; `409`
+        `comparison_changed` (a result changed since the cursor was given: start again without
+        it) or `ambiguous_build` (older builds that share one name); `503 busy` with
+        `Retry-After` when it could not be read in time or too many are being read. Never a
+        partial answer.
+      x-xenon-permissions: []
+      parameters:
+        - name: name
+          in: query
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 200 }
+          description: The current build's name, exactly
+        - name: baseline
+          in: query
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 200 }
+          description: The name of the build to compare it with, exactly
+        - name: change
+          in: query
+          schema: { $ref: '#/components/schemas/TestChange' }
+        - name: q
+          in: query
+          schema: { type: string, maxLength: 100 }
+          description: Text in the test id
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1 }
+          description: Page size, default 50; values above 200 are treated as 200
+        - name: cursor
+          in: query
+          schema: { type: string }
+          description: The previous page's `next`
+        - name: allowDifferentRepository
+          in: query
+          schema: { type: boolean }
+          description: Compare builds of two different repositories anyway
+      responses:
+        '200':
+          description: The comparison, with one page of its tests
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BuildComparison' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
 
   /xenon/api/v1/builds/test-results:
     post:
@@ -8275,6 +8364,112 @@ components:
         repository: { type: string, minLength: 1, maxLength: 200, description: '`owner/name`' }
         runUrl: { type: string, format: uri, maxLength: 2000, description: https only }
         provider: { type: string, minLength: 1, maxLength: 40 }
+    TestChange:
+      type: string
+      enum:
+        [new_failure, still_failing, recovered, still_passing, added, not_observed, incomparable]
+    ComparedBuild:
+      type: object
+      required: [name, info, active, incomplete, tests, passRate]
+      properties:
+        name: { type: string }
+        info:
+          oneOf: [{ $ref: '#/components/schemas/BuildInfo' }, { type: 'null' }]
+        active: { type: boolean, description: A test session of it is running }
+        incomplete:
+          type: boolean
+          description: Tests without a verdict and no session running, or sessions with no test
+        tests:
+          oneOf: [{ $ref: '#/components/schemas/TestCounts' }, { type: 'null' }]
+        passRate:
+          type: [number, 'null']
+          description: passed / (passed + failed); null when there is neither
+    ComparedVerdict:
+      type: object
+      required: [attemptId, attempt, status, durationMs, flaky]
+      properties:
+        attemptId: { type: string }
+        attempt: { type: integer }
+        status: { $ref: '#/components/schemas/TestVerdict' }
+        durationMs: { type: [integer, 'null'] }
+        flaky: { type: boolean, description: An attempt failed and a later one passed }
+    BuildComparison:
+      type: object
+      required:
+        [
+          baseline,
+          current,
+          observedAt,
+          warnings,
+          keys,
+          changes,
+          subcounts,
+          matched,
+          matching,
+          rows,
+          next,
+        ]
+      properties:
+        baseline: { $ref: '#/components/schemas/ComparedBuild' }
+        current: { $ref: '#/components/schemas/ComparedBuild' }
+        observedAt: { type: string, format: date-time, description: The database's clock }
+        warnings:
+          type: array
+          items:
+            type: string
+            enum: [unknown_repository, different_repository, baseline_no_tests, current_no_tests]
+        keys: { type: integer, description: Tests and variants on either side }
+        changes:
+          type: object
+          description: They sum to `keys`
+          required:
+            [newFailure, stillFailing, recovered, stillPassing, added, notObserved, incomparable]
+          properties:
+            newFailure: { type: integer }
+            stillFailing: { type: integer }
+            recovered: { type: integer }
+            stillPassing: { type: integer }
+            added: { type: integer }
+            notObserved: { type: integer }
+            incomparable: { type: integer }
+        subcounts:
+          type: object
+          description: Parts of `added` (the first) and of `incomparable` (the other three)
+          required: [addedFailed, newlySkipped, newlyNotRun, otherIncomparable]
+          properties:
+            addedFailed: { type: integer }
+            newlySkipped: { type: integer, description: From a verdict to `skipped` }
+            newlyNotRun: { type: integer, description: From a verdict to `not_run` }
+            otherIncomparable: { type: integer }
+        matched:
+          type: object
+          description: The tests with a verdict on both sides
+          required:
+            [keys, baselinePassed, currentPassed, baselinePassRate, currentPassRate, passRateChange]
+          properties:
+            keys: { type: integer }
+            baselinePassed: { type: integer }
+            currentPassed: { type: integer }
+            baselinePassRate: { type: [number, 'null'] }
+            currentPassRate: { type: [number, 'null'] }
+            passRateChange: { type: [number, 'null'], description: Current less baseline }
+        matching: { type: integer, description: Rows the filters leave, over all pages }
+        rows:
+          type: array
+          items:
+            type: object
+            required: [testCase, variant, change, before, after]
+            properties:
+              testCase: { type: string }
+              variant: { type: string, description: Empty when the test has none }
+              change: { $ref: '#/components/schemas/TestChange' }
+              before:
+                oneOf: [{ $ref: '#/components/schemas/ComparedVerdict' }, { type: 'null' }]
+              after:
+                oneOf: [{ $ref: '#/components/schemas/ComparedVerdict' }, { type: 'null' }]
+        next:
+          type: [string, 'null']
+          description: Pass as `cursor` for the next page; null at the end
     RunBuild:
       type: object
       description: A build (`BuildSummary`)
