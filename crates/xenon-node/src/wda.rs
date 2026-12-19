@@ -193,10 +193,16 @@ pub fn serving_on(log: &str, device_port: u16) -> bool {
     log.contains(&format!(":{device_port}<-ServerURLHere"))
 }
 
-/// Why xcodebuild's output says the phone would not launch the runner, if it does.
+/// Why xcodebuild's output says the phone would not run the runner, if it does. Final: this start
+/// will not recover.
 pub fn launch_refused(log: &str) -> Option<&'static str> {
-    log.contains("Developer App Certificate is not trusted")
-        .then_some("the iPhone does not trust the runner's developer certificate: trust it in Settings, General, VPN & Device Management")
+    if log.contains("Developer App Certificate is not trusted") {
+        return Some("the iPhone does not trust the runner's developer certificate: trust it in Settings, General, VPN & Device Management");
+    }
+    // iOS asks for the passcode on the phone, for a minute, before a runner may automate; the
+    // runner's output never mentions the question, only that the wait ended.
+    log.contains("Timed out while enabling automation mode")
+        .then_some("the iPhone did not allow UI automation in time: start again and, when it asks for the passcode (\"Enable UI Automation\"), enter it on the phone")
 }
 
 /// xcodebuild's output so far. Lossy: it relays the phone's own log lines, and one byte that is
@@ -394,6 +400,10 @@ pub(crate) mod fakes {
     /// What xcodebuild says when the phone will not launch the runner.
     pub(crate) const UNTRUSTED: &str = "The application could not be launched because the Developer App Certificate is not trusted.";
 
+    /// What a real runner logged when nobody entered the passcode iOS asked for (iOS 27.2.1,
+    /// Xcode 27.3). iOS gave up 60 s after the runner started.
+    pub(crate) const NO_AUTOMATION: &str = "WebDriverAgentRunner-Runner[21550:9065705] [Default] Failed to initialize for UI testing: Error Domain=com.apple.dt.XCTest.XCTFuture Code=1000 \"Timed out while enabling automation mode.\"";
+
     /// Something that answers as a ready runner at once, whoever's it is. Its port.
     pub(crate) async fn answering_runner() -> u16 {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -526,6 +536,14 @@ mod tests {
             waiting_on_the_device("Test Suite 'All tests' started"),
             None
         );
+    }
+
+    #[test]
+    fn says_to_enter_the_passcode_when_ios_would_not_allow_automation() {
+        let reason = launch_refused(fakes::NO_AUTOMATION).unwrap();
+        assert!(reason.contains("passcode"), "{reason}");
+        assert!(!reason.contains("expired"), "{reason}");
+        assert_eq!(launch_refused("Running tests..."), None);
     }
 
     #[test]

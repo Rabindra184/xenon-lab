@@ -296,6 +296,9 @@ libimobiledevice`). A device that has not trusted the Mac is listed but not read
   also unlocks one with no passcode. Only that capture wakes: viewing or recording presses nothing,
   so a screen that goes off later stays off. Needs Developer Mode; `XENON_IOS_WAKE=0` or
   `XENON_IOS_HOLD_CAPTURE=0` turns it off. Set Auto-Lock to Never on lab phones.
+- Automation passcode: an iPhone with a passcode may ask for it on its screen ("Enable UI
+  Automation") when WebDriverAgent or the input runner starts. Someone must enter it within a
+  minute; the start fails otherwise, and the error says so.
 - Input: set `XENON_IOS_INPUT_XCTESTRUN` to the xctestrun of the Xenon input runner (ADR-0007),
   built with `native/ios-input-runner/build.sh`.
   Without it iOS streams are view-only. Host ports from `XENON_IOS_INPUT_PORT_BASE` (default
