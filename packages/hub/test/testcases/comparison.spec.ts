@@ -31,6 +31,13 @@ describe('Comparing builds: the rules', () => {
         .true;
     });
 
+    it('reads a dotted first part as a host or a group, whichever the other one shows', () => {
+      const group = 'my.group/sub/repo';
+      expect(sameRepository(group, 'https://gitlab.com/my.group/sub/repo')).to.be.true;
+      expect(sameRepository(group, 'https://my.group/sub/repo')).to.be.true;
+      expect(sameRepository(group, 'https://gitlab.com/other/sub/repo')).to.be.false;
+    });
+
     it('tells different ones apart, by owner, name, host or the case of a path', () => {
       for (const [a, b] of [
         ['acme/shop', 'acme/pay'],

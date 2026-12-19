@@ -148,35 +148,37 @@ export class ComparisonRefused extends Error {
 export const passRate = (passed: number, failed: number): number | null =>
   passed + failed === 0 ? null : passed / (passed + failed);
 
+interface Repository {
+  host: string | null;
+  path: string;
+}
+
 /**
- * `owner/name` and the host it was written with, if any; null for text in no known form. Only
- * the host's case is folded: a path's case may tell two repositories apart.
+ * The repositories a text may name, each its path and the host it was written with, if any; none
+ * for text in no known form. `my.group/sub/repo` may be a host and a path or a path alone, so it
+ * is both. Only the host's case is folded: a path's case may tell two repositories apart.
  */
-function repositoryParts(text: string): { host: string | null; path: string } | null {
+function repositoriesOf(text: string): Repository[] {
+  const of = (host: string | null, raw: string): Repository[] => {
+    const path = raw
+      .replace(/^\/+|\/+$/g, '')
+      .replace(/\.git$/i, '')
+      .replace(/\/+$/, '');
+    if (!/^[^\s/:]+(\/[^\s/:]+)+$/.test(path)) return [];
+    return [{ host: host?.toLowerCase() ?? null, path }];
+  };
+  if (/^(https?|ssh|git):\/\//i.test(text)) {
+    if (!URL.canParse(text)) return [];
+    const url = new URL(text);
+    return of(url.hostname, url.pathname);
+  }
   // `git@host:path`, or `host:path` when the host has a dot.
   const scp =
-    /^[^\s@/:]+@([^\s/:]+):(.+)$/.exec(text) ?? /^([^\s@/:]+\.[^\s@/:]+):(?!\/\/)(.+)$/.exec(text);
-  // `github.com/owner/name`, an address with its scheme left out. Two parts are an owner and a
-  // name, whatever dots the owner has.
+    /^[^\s@/:]+@([^\s/:]+):(.+)$/.exec(text) ?? /^([^\s@/:]+\.[^\s@/:]+):(.+)$/.exec(text);
+  if (scp) return of(scp[1], scp[2]);
+  // `github.com/owner/name`, an address with its scheme left out.
   const bare = /^([^\s@/:]+\.[^\s@/:]+)\/([^/]+\/.+)$/.exec(text);
-  let host: string | null = null;
-  let path = text;
-  if (scp) {
-    [, host, path] = scp;
-  } else if (/^(https?|ssh|git):\/\//i.test(text)) {
-    if (!URL.canParse(text)) return null;
-    const url = new URL(text);
-    host = url.hostname;
-    path = url.pathname;
-  } else if (bare) {
-    [, host, path] = bare;
-  }
-  path = path
-    .replace(/^\/+|\/+$/g, '')
-    .replace(/\.git$/i, '')
-    .replace(/\/+$/, '');
-  if (!/^[^\s/:]+(\/[^\s/:]+)+$/.test(path)) return null;
-  return { host: host?.toLowerCase() ?? null, path };
+  return [...of(null, text), ...(bare ? of(bare[1], bare[2]) : [])];
 }
 
 /**
@@ -191,9 +193,11 @@ export function sameRepository(
   const [x, y] = [a?.trim(), b?.trim()];
   if (!x || !y) return null;
   if (x === y) return true;
-  const [p, q] = [repositoryParts(x), repositoryParts(y)];
-  if (!p || !q) return false;
-  return p.path === q.path && (p.host === null || q.host === null || p.host === q.host);
+  return repositoriesOf(x).some((p) =>
+    repositoriesOf(y).some(
+      (q) => p.path === q.path && (p.host === null || q.host === null || p.host === q.host),
+    ),
+  );
 }
 
 export interface ComparisonLimits {
