@@ -358,6 +358,38 @@ export async function buildIdsOf(db: any, orgId: string, name: string): Promise<
 /** The `Build` columns a build's information is read from. */
 const INFO_COLUMNS = `b.commit_sha, b.branch, b.pull_request, b.repository, b.run_url, b.ci_provider`;
 
+/**
+ * Whether the caller may see a build of this name, as `RunHistory.build` answers one: it has a
+ * test session they may see, or no test session at all (whoever may see it) and a test case or
+ * information. One statement, on the client given, so a read of several builds can ask it inside
+ * its own transaction.
+ */
+export async function buildSeen(
+  db: any,
+  orgId: string,
+  name: string,
+  scope: RunScope | null | undefined,
+): Promise<boolean> {
+  const where = new Where(orgId).add('b.name = ?', name).scoped(scope).origin('test');
+  const [row]: Array<{ seen: boolean }> = await db.$queryRawUnsafe(
+    `SELECT EXISTS (SELECT 1 FROM "Session" s
+                      JOIN "Build" b ON b.id = s.build_id AND b.organization_id = s.organization_id
+                     WHERE ${where.sql})
+         OR (NOT EXISTS (SELECT 1 FROM "Session" s
+                           JOIN "Build" b ON b.id = s.build_id
+                                         AND b.organization_id = s.organization_id
+                          WHERE s.organization_id = $1 AND b.name = $2 AND s.origin = 'test')
+             AND EXISTS (SELECT 1 FROM "Build" b
+                          WHERE b.organization_id = $1 AND b.name = $2
+                            AND (num_nonnulls(${INFO_COLUMNS}) > 0
+                                 OR EXISTS (SELECT 1 FROM test_cases tc
+                                             WHERE tc.organization_id = b.organization_id
+                                               AND tc.build_id = b.id)))) AS seen`,
+    ...where.params,
+  );
+  return row.seen;
+}
+
 function infoOf(row: any): BuildInfo | null {
   const info: BuildInfo = {
     ...(row.commit_sha != null && { commit: row.commit_sha }),
@@ -761,8 +793,13 @@ export class RunHistory {
     };
   }
 
+  /** Whether `build` would answer one, without reading its counts. */
+  async canSee(orgId: string, name: string, scope?: RunScope | null): Promise<boolean> {
+    return buildSeen(this.db, orgId, name, scope);
+  }
+
   /**
-   * Whether a build of this name has a test session, whoever may see it: then `build` alone says
+   * Whether a build of this name has a test session, whoever may see it: then `canSee` alone says
    * who may see (and write to) it; without one, any member may.
    */
   async buildHasSessions(orgId: string, name: string): Promise<boolean> {

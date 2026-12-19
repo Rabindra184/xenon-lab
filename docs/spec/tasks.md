@@ -22,6 +22,12 @@ outbound Nodes, organisation-scoped data) is in from the start; functionality la
 
 ## Next up (recommended order)
 
+**v0.6 Test Intelligence** — [implementation plan](../plans/v0.6-test-intelligence.md),
+[ADR-0064](../adr/0064-build-comparison.md). Step 1 (verdict and visibility contracts) is done.
+Next is a comparison of two visible builds (EXE-019), then test history (XEN-161),
+failure and device analysis, and CI summaries. The plan tracks the proposed work separately
+from shipped catalogue entries.
+
 | #   | Id             | Task                                                                               | Why now                                                                                                                             |
 | --- | -------------- | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | 1   | XEN-110 ✅     | Device cleanup and secure reset (built, ADR-0013)                                  | done 2026-11-25; reinstall not run with an ad-hoc/enterprise build; limits (store apps, keychain) in ADR-0013                       |

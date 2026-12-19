@@ -245,7 +245,7 @@ export function makeV1BuildRouter(
       try {
         const scope = (await visibility?.runScope(req.principal!)) ?? null;
         const orgId = req.principal!.orgId;
-        if (!(await runs.build(orgId, name, scope))) {
+        if (!(await runs.canSee(orgId, name, scope))) {
           return res.status(404).json({ error: 'unknown build' });
         }
         res.json(
@@ -269,9 +269,9 @@ export function makeV1BuildRouter(
   }
 
   router.get('/by-name', async (req, res) => {
-    const name = typeof req.query.name === 'string' ? req.query.name : undefined;
-    if (!name || name.length > MAX_TEXT) {
-      return res.status(400).json({ error: 'name is required' });
+    const name = buildNameOf(req);
+    if (name === null) {
+      return res.status(400).json({ error: 'name is required, at most 200 characters' });
     }
     try {
       const build = await runs.build(
@@ -291,7 +291,7 @@ export function makeV1BuildRouter(
     const hidden = async (p: Principal, name: string): Promise<boolean> => {
       if (!(await runs.buildHasSessions(p.orgId, name))) return false;
       const scope = (await visibility?.runScope(p)) ?? null;
-      return (await runs.build(p.orgId, name, scope)) === null;
+      return !(await runs.canSee(p.orgId, name, scope));
     };
     mountReportRoutes(router, reports, hidden);
   }

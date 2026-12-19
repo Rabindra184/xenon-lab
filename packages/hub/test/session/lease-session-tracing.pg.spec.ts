@@ -234,7 +234,11 @@ const ms = (t: ReadableSpan['startTime']) => hrTimeToMilliseconds(t);
       );
       expect(queued.status).to.equal('QUEUED');
       expect(spans('xenon.session.create')).to.have.length(0);
-      const waitedFrom = Date.now();
+      // The create starts when the request was queued, on the database's clock: a Docker VM's is
+      // a few milliseconds off this process's, either way.
+      const [{ now: waitedFrom }]: Array<{ now: number }> = await db.$queryRawUnsafe(
+        `SELECT (extract(epoch FROM clock_timestamp()) * 1000)::float8 AS now`,
+      );
       await sleep(200);
 
       // A new process (the first one is gone) serves it once an iPhone arrives.

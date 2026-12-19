@@ -22,7 +22,11 @@ export const TEST_PAGE_DEFAULT = 50;
 export const TEST_PAGE_MAX = 200;
 /** The longest text a Tests list is searched by. */
 export const TEST_QUERY_MAX = 100;
-const CURSOR_MAX = 2_000;
+/**
+ * The longest cursor this list gives: JSON writes a UTF-16 unit of a test id in at most 6 bytes
+ * (`\u0001`), the rest of the object is under 32, and base64 makes 4 characters of 3 bytes.
+ */
+const CURSOR_MAX = Math.ceil(((TEST_ID_MAX * 6 + 32) * 4) / 3);
 
 /** A query the list cannot answer (a cursor it did not give, a verdict that is not one). */
 export class TestCaseQueryError extends Error {
@@ -151,7 +155,7 @@ export class TestCaseReads {
    * then by test id. `status` keeps the rows with a variant of that verdict (all its variants
    * shown); `q` is text in the test id. The cursor is the last row's place, opaque. A build the
    * organisation does not have answers an empty page: whether it may be read at all is the
-   * caller's to check (`RunHistory.build`).
+   * caller's to check (`buildSeen`).
    */
   async forBuild(
     orgId: string,
