@@ -652,6 +652,31 @@ const OPEN = 'phone-open';
     expect((await compare()).baseline).to.include({ active: false, incomplete: false });
   });
 
+  it('gives an outsider the same flags for an interrupted test and one still on a hidden phone', async () => {
+    await buildWith(BASELINE, [['Pay#both', 'passed', 'android']]);
+    const on = (udid: string, role: string) => ({
+      build: CURRENT,
+      by: teammate,
+      udid,
+      role,
+      testCase: 'Pay#both',
+    });
+    await fixture.start('both-open', on(OPEN, 'payer'));
+    await fixture.start('both-hidden', on(HIDDEN, 'payee'));
+    await fixture.end('both-open', 'success');
+    const flags = async (who: Principal) => {
+      as = who;
+      const { active, incomplete, tests } = (await compare()).current;
+      return { active, incomplete, running: tests!.running };
+    };
+    expect(await flags(admin)).to.deep.equal({ active: true, incomplete: false, running: 1 });
+    const stillRunning = await flags(viewer);
+    // The hidden session ends without its test being settled: an interrupted attempt.
+    await db.session.update({ where: { id: 'both-hidden' }, data: { status: 'failed' } });
+    expect(await flags(viewer)).to.deep.equal(stillRunning);
+    expect(stillRunning).to.deep.equal({ active: false, incomplete: true, running: 1 });
+  });
+
   it('reads one moment: a report stored between its statements is not in the answer', async () => {
     await fixture.seedWorkedExample(teammate);
     let statements = 0;

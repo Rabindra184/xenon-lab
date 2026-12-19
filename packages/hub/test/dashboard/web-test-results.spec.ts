@@ -10,7 +10,7 @@ import {
   newestAttempt,
   noSessionWord,
   openWord,
-  restartSize,
+  readAgain,
   runLinkText,
   safeRunUrl,
   shortCommit,
@@ -183,10 +183,49 @@ describe('Test results view model (testResultsModel.ts)', () => {
     expect(merged.map((r) => r.testCase)).to.deep.equal(['A', 'B', 'C']);
     expect(merged[1]).to.equal(b);
   });
-  it('reads a changed list again with what was shown and one page more, at most the Hub allows', () => {
-    expect(restartSize(50)).to.equal(100);
-    expect(restartSize(150)).to.equal(200);
-    expect(restartSize(400)).to.equal(200);
+  describe('reading a changed list again', () => {
+    const CHANGED = new Error('changed');
+    const changed = (err: unknown) => err === CHANGED;
+    /** A list of `n` tests, whose reads number `fails` answer that it changed. */
+    const listOf = (n: number, fails: number[] = []) => {
+      const asked: Array<[string | null, number]> = [];
+      const fetchPage = async (o: { cursor: string | null; limit: number }) => {
+        asked.push([o.cursor, o.limit]);
+        if (fails.includes(asked.length)) throw CHANGED;
+        const from = Number(o.cursor ?? 0);
+        const to = Math.min(from + o.limit, n);
+        const tests = Array.from({ length: to - from }, (_, i) => row(`t${from + i}`));
+        return { tests, next: to < n ? String(to) : null };
+      };
+      return { asked, fetchPage };
+    };
+
+    it('shows one page more than before, however many were shown', async () => {
+      const { asked, fetchPage } = listOf(1000);
+      const page = await readAgain(fetchPage, 400, changed);
+      expect(page.tests.map((t) => t.testCase)).to.deep.equal(
+        Array.from({ length: 450 }, (_, i) => `t${i}`),
+      );
+      expect(page.next).to.equal('450');
+      expect(asked).to.deep.equal([
+        [null, 200],
+        ['200', 200],
+        ['400', 50],
+      ]);
+    });
+
+    it('stops at the end of a list that became shorter', async () => {
+      const page = await readAgain(listOf(30).fetchPage, 400, changed);
+      expect([page.tests.length, page.next]).to.deep.equal([30, null]);
+    });
+
+    it('begins again when it changes meanwhile, with no test twice, and gives up in the end', async () => {
+      const once = await readAgain(listOf(1000, [2]).fetchPage, 400, changed);
+      expect(new Set(once.tests.map((t) => t.testCase)).size).to.equal(450);
+      const always = listOf(1000, [1, 2, 3, 4, 5, 6]);
+      expect(await readAgain(always.fetchPage, 400, changed).catch((e) => e)).to.equal(CHANGED);
+      expect(always.asked).to.have.length(4);
+    });
   });
   it('reads the newest attempt as the last one, and counts attempts only past one', () => {
     expect(

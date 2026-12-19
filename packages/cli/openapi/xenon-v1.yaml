@@ -3381,7 +3381,8 @@ paths:
         Everything is of what the caller may see (team pools), so two people can read different
         changes; nothing says whether something was hidden. The whole answer is read at one
         moment. A build cannot say it is complete: `active` is a running session, `incomplete`
-        tests left without a verdict while none runs, or sessions that reported no test.
+        tests left without a verdict while no session the caller may see runs, or sessions that
+        reported no test. A build that has just begun can be both.
 
         For the next page pass `next` as `cursor` with the same builds and filters. Any member.
 

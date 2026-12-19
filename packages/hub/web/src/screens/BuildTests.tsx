@@ -30,7 +30,7 @@ import {
   noSessionWord,
   failedSessionNote,
   openWord,
-  restartSize,
+  readAgain,
   testQuery,
   testWords,
   variantsDiffer,
@@ -77,7 +77,9 @@ function useTestPages(build: string, status: string, q: string) {
           if (!cursor || !testsChanged(err)) throw err;
           if (mine !== call.current) return;
           from = null;
-          page = await fetchBuildTests(build, { ...filters, limit: restartSize(shown.current) });
+          const again = (opts: { cursor: string | null; limit: number }) =>
+            fetchBuildTests(build, { ...filters, ...opts });
+          page = await readAgain(again, shown.current, testsChanged);
         }
         if (mine !== call.current) return;
         setRows((prev) => (from ? mergeTestPages(prev, page.tests) : page.tests));

@@ -68,7 +68,11 @@ export interface ComparedBuild {
   info: BuildInfo | null;
   /** A test session of it is running. */
   active: boolean;
-  /** Tests with no verdict and no session running, or sessions that reported no test. */
+  /**
+   * Tests with no verdict and no session the caller may see running, or sessions that reported no
+   * test (which a build that has just begun has too, so it can be both). One answer for a run that
+   * was interrupted and for one still going on a hidden phone: telling them apart would tell of it.
+   */
   incomplete: boolean;
   /** Null when it has no test the caller may see. */
   tests: TestCounts | null;
@@ -149,7 +153,12 @@ export const passRate = (passed: number, failed: number): number | null =>
  * the host's case is folded: a path's case may tell two repositories apart.
  */
 function repositoryParts(text: string): { host: string | null; path: string } | null {
-  const scp = /^[^\s@/:]+@([^\s/:]+):(.+)$/.exec(text);
+  // `git@host:path`, or `host:path` when the host has a dot.
+  const scp =
+    /^[^\s@/:]+@([^\s/:]+):(.+)$/.exec(text) ?? /^([^\s@/:]+\.[^\s@/:]+):(?!\/\/)(.+)$/.exec(text);
+  // `github.com/owner/name`, an address with its scheme left out. Two parts are an owner and a
+  // name, whatever dots the owner has.
+  const bare = /^([^\s@/:]+\.[^\s@/:]+)\/([^/]+\/.+)$/.exec(text);
   let host: string | null = null;
   let path = text;
   if (scp) {
@@ -159,6 +168,8 @@ function repositoryParts(text: string): { host: string | null; path: string } | 
     const url = new URL(text);
     host = url.hostname;
     path = url.pathname;
+  } else if (bare) {
+    [, host, path] = bare;
   }
   path = path
     .replace(/^\/+|\/+$/g, '')
@@ -171,7 +182,7 @@ function repositoryParts(text: string): { host: string | null; path: string } | 
 /**
  * Whether two builds came from one repository; null when either did not say. The name is free
  * text, so the usual ways to write one repository are the same: `owner/name`, its https, ssh and
- * `git@` addresses, with or without `.git`. One written without a host matches any.
+ * `git@` addresses, with or without the scheme or `.git`. One written without a host matches any.
  */
 export function sameRepository(
   a: string | null | undefined,

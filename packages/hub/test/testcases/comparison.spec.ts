@@ -19,6 +19,8 @@ describe('Comparing builds: the rules', () => {
       'https://token@github.com/acme/shop',
       'git@github.com:acme/shop.git',
       'ssh://git@github.com/acme/shop.git',
+      'github.com/acme/shop',
+      'github.com:acme/shop.git',
       '  acme/shop  ',
     ];
 
@@ -35,6 +37,8 @@ describe('Comparing builds: the rules', () => {
         ['acme/shop', 'other/shop'],
         ['https://github.com/acme/shop', 'https://gitlab.com/acme/shop'],
         ['acme/shop', 'acme/Shop'],
+        ['github.com/acme/shop', 'gitlab.com/acme/shop'],
+        ['acme.io/shop', 'other.io/shop'],
         ['acme/shop', 'the shop'],
         ['the shop', 'The Shop'],
       ]) {

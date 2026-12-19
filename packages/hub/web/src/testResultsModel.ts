@@ -4,7 +4,7 @@
  */
 import type { Tone } from './enrollmentModel';
 import type { BuildInfo, TestCounts } from './runModel';
-import type { TestAttempt, TestRow, TestSessionLink, TestVariant } from './types';
+import type { TestAttempt, TestPage, TestRow, TestSessionLink, TestVariant } from './types';
 
 /** The longest search the Hub's Tests list takes (`TEST_QUERY_MAX` there). */
 export const TEST_QUERY_MAX = 100;
@@ -98,9 +98,34 @@ export function sourceParts(info: BuildInfo | null | undefined): {
 /** The Hub's page, and the most it gives at once. */
 const PAGE = 50;
 const PAGE_MAX = 200;
+/** How often a list that keeps changing is begun again before its error is shown. */
+const RESTARTS = 3;
 
-/** How many tests to ask for when a changed list is read again: what was shown and one page. */
-export const restartSize = (shown: number): number => Math.min(shown + PAGE, PAGE_MAX);
+/**
+ * Reads a list that changed from its start, as far as was shown and one page more, so "Show more"
+ * never shows less. It may change again meanwhile: then from the start once more, a few times.
+ */
+export async function readAgain(
+  fetchPage: (opts: { cursor: string | null; limit: number }) => Promise<TestPage>,
+  shown: number,
+  changed: (err: unknown) => boolean,
+): Promise<TestPage> {
+  for (let restart = 0; ; restart++) {
+    try {
+      let tests: TestRow[] = [];
+      let next: string | null = null;
+      do {
+        const limit = Math.min(shown + PAGE - tests.length, PAGE_MAX);
+        const page: TestPage = await fetchPage({ cursor: next, limit });
+        tests = [...tests, ...page.tests];
+        next = page.next;
+      } while (next && tests.length < shown + PAGE);
+      return { tests, next };
+    } catch (err) {
+      if (!changed(err) || restart >= RESTARTS) throw err;
+    }
+  }
+}
 
 /**
  * Appends a page to what is shown. The Hub refuses the next page of a list that moved; an older

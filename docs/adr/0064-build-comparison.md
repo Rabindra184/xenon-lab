@@ -97,7 +97,10 @@ it at the limit, 0.3 s without).
 
 `active` is a running test session, as for a build's status. `incomplete` is an attempt with no
 verdict and no session running, or sessions with no reported test. Interrupted attempts can stay
-`running` for good (ADR-0061, known gaps), so they never make a build active.
+`running` for good (ADR-0061, known gaps), so they never make a build active. The two are
+independent: a build whose first session has reported no test yet is both. Both are of the sessions
+the caller may see, so a test still running on a hidden phone reads `incomplete` to an outsider,
+exactly as an interrupted one does; telling the two apart would tell of the hidden session.
 
 ### Repositories
 
