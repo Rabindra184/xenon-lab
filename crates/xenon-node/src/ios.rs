@@ -1708,6 +1708,27 @@ mod tests {
             runner.stop().await;
         }
 
+        /// xcodebuild lives on for a while after the refusal; the reason is given without it.
+        #[tokio::test]
+        async fn a_passcode_nobody_entered_is_named_at_once() {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("runner.log");
+            std::fs::write(&log, "").unwrap();
+            let script = format!(
+                "echo '{}' >> \"$1\"; sleep 60",
+                crate::wda::fakes::NO_AUTOMATION
+            );
+            let mut runner = scripted_runner(&script, &log);
+            let started = Instant::now();
+            let err = runner
+                .wait_ready(&log, Duration::from_secs(60))
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("passcode"), "{err}");
+            assert!(started.elapsed() < Duration::from_secs(5));
+            runner.stop().await;
+        }
+
         #[tokio::test]
         async fn the_runner_is_ready_once_it_says_it_is_serving_its_port() {
             let dir = tempfile::tempdir().unwrap();

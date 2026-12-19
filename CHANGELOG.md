@@ -17,6 +17,10 @@ version, set from the release tag (`.github/workflows/release.yml`).
   tries. Upgrade the Hub and its Nodes both: either one alone behaves as before.
 - **An iPhone is no longer quarantined because its input runner did not know the screen size at
   first**: the Node asks again for up to 15 s, and names the phone's last answer if it never comes.
+- **An iPhone waiting for its passcode is named as that.** iOS asks for the passcode on the phone
+  ("Enable UI Automation") before it lets WebDriverAgent or the input runner work. When nobody
+  entered it, the error suggested an expired profile or a locked phone; it now says to start again
+  and enter the passcode.
 
 ## 0.5.0 (2026-12-19)
 
