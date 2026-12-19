@@ -302,7 +302,8 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `AVAILABLE` on success, `QUARANTINED` on failure or timeout. `cleanup_id` stays set until a cleanup
   succeeds, so an unplugged or unquarantined device comes back through `CLEANUP`. A device whose Node
   does not list `device.cleanup` (or has no Node) is quarantined, never returned unwiped
-  (ADR-0013, amended 2026-12-18). During a
+  (ADR-0013, amended 2026-12-18); one whose Node is revoked, has no row or is unset is quarantined
+  whatever its connection, while an offline Node's devices wait for it. During a
   round a Node may ask for an app-library build to reinstall an iPhone app whose data it cannot
   clear in place (`app.reinstall_request`, `apps/CleanupReinstall.ts`); the Hub answers only for the
   cleaning device's organisation and exact version.
