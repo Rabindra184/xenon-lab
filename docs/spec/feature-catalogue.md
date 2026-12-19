@@ -289,7 +289,7 @@ and wired headset-jack loopback is untested.
 | EXE-016 | Sharding                                         | P1  | ⬜     |                                                                                              |
 | EXE-017 | Dependencies                                     | P2  | ⬜     |                                                                                              |
 | EXE-018 | Recovery after Node failure                      | P1  | ⬜     |                                                                                              |
-| EXE-019 | History and comparison                           | P0  | 🟡     | history, totals, CSV/JSON export, build pages (XEN-184); run-to-run comparison ⬜            |
+| EXE-019 | History and comparison                           | P0  | 🟡     | history, totals, CSV/JSON export, build pages (XEN-184); comparison API (ADR-0064), page ⬜  |
 | EXE-020 | Execution APIs and webhooks                      | P0  | ✅     | APIs; v1 webhooks, signed and retried (ADR-0028)                                             |
 | EXE-021 | ChromeDriver pre-sync for mobile-browser testing | P2  | ⬜     | never wired; with the mobile-browser expansion (product boundaries)                          |
 

@@ -298,17 +298,21 @@ export interface BuildSummary extends RunCounts {
  * An attempt with no link (a report's, a `not_run`) is always visible; one with links is visible
  * when one of its sessions is, by the same rule as the session lists (`Where.scoped`). So a test
  * case all of whose sessions are hidden is left out of every count and list built on these.
- * Its parameters start at $1 (the organisation); add more after `params.length`.
+ * `testIds` reads those tests alone, which changes nothing about them: every rule here is within
+ * one test id. Its parameters start at $1 (the organisation); add more after `params.length`.
  */
 export function visibleTestCases(
   orgId: string,
   ids: string[],
   scope: RunScope | null | undefined,
+  testIds?: string[],
 ): { sql: string; params: unknown[] } {
   const where = new Where(orgId).scoped(scope);
   const params = where.params;
   params.push(ids);
   const idsAt = params.length;
+  if (testIds) params.push(testIds);
+  const only = testIds ? `AND tc.test_id = ANY($${params.length}::text[])` : '';
   const hiding = !!scope && scope.hidden.length > 0;
   const linkVisible = hiding
     ? `AND (NOT EXISTS (SELECT 1 FROM test_case_sessions l
@@ -325,7 +329,7 @@ export function visibleTestCases(
     // to 20 000 test cases and a page of builds fifty of them.
     sql: `tc_visible AS (
         SELECT tc.* FROM test_cases tc
-         WHERE tc.organization_id = $1 AND tc.build_id = ANY($${idsAt}::text[]) ${linkVisible}
+         WHERE tc.organization_id = $1 AND tc.build_id = ANY($${idsAt}::text[]) ${only} ${linkVisible}
       ), tc_marked AS (
         SELECT v.*,
                COALESCE(bool_or(v.status = 'failed') OVER (
@@ -400,6 +404,41 @@ function infoOf(row: any): BuildInfo | null {
     ...(row.ci_provider != null && { provider: row.ci_provider }),
   };
   return Object.keys(info).length > 0 ? info : null;
+}
+
+/** The organisation's builds of these names, with what each said about its source. */
+export async function buildsNamed(
+  db: any,
+  orgId: string,
+  names: string[],
+): Promise<Array<{ id: string; name: string; info: BuildInfo | null }>> {
+  const rows: any[] = await db.$queryRawUnsafe(
+    `SELECT b.id, b.name, ${INFO_COLUMNS} FROM "Build" b
+      WHERE b.organization_id = $1 AND b.name = ANY($2::text[]) ORDER BY b.id`,
+    orgId,
+    names,
+  );
+  return rows.map((r) => ({ id: r.id, name: r.name, info: infoOf(r) }));
+}
+
+/** Each build's test sessions the caller may see, by build id; one with none is left out. */
+export async function sessionsOfBuilds(
+  db: any,
+  orgId: string,
+  ids: string[],
+  scope: RunScope | null | undefined,
+): Promise<Map<string, { total: number; running: number }>> {
+  const where = new Where(orgId)
+    .add('s.build_id = ANY(?::text[])', ids)
+    .scoped(scope)
+    .origin('test');
+  const rows: any[] = await db.$queryRawUnsafe(
+    `SELECT s.build_id, count(*)::int AS total,
+            count(*) FILTER (WHERE ${inBucket('running')})::int AS running
+       FROM "Session" s WHERE ${where.sql} GROUP BY s.build_id`,
+    ...where.params,
+  );
+  return new Map(rows.map((r) => [r.build_id, { total: r.total, running: r.running }]));
 }
 
 const counts = (row: any): RunCounts => ({
@@ -932,7 +971,8 @@ export class RunHistory {
   }
 }
 
-const TEST_COUNTS = `
+/** `TestCounts` over rows of `newest`; read with `testCountsOf`. */
+export const TEST_COUNTS = `
   count(*)::int AS total,
   count(*) FILTER (WHERE status = 'passed')::int AS passed,
   count(*) FILTER (WHERE status = 'failed')::int AS failed,
@@ -942,7 +982,7 @@ const TEST_COUNTS = `
   count(*) FILTER (WHERE status = 'unknown')::int AS unknown,
   count(*) FILTER (WHERE flaky)::int AS flaky`;
 
-const testCountsOf = (r: any): TestCounts => ({
+export const testCountsOf = (r: any): TestCounts => ({
   total: r.total,
   passed: r.passed,
   failed: r.failed,

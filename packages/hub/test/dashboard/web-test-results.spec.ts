@@ -10,6 +10,7 @@ import {
   newestAttempt,
   noSessionWord,
   openWord,
+  restartSize,
   runLinkText,
   safeRunUrl,
   shortCommit,
@@ -181,6 +182,11 @@ describe('Test results view model (testResultsModel.ts)', () => {
     const merged = mergeTestPages([row('A'), b], [row('B'), row('C')]);
     expect(merged.map((r) => r.testCase)).to.deep.equal(['A', 'B', 'C']);
     expect(merged[1]).to.equal(b);
+  });
+  it('reads a changed list again with what was shown and one page more, at most the Hub allows', () => {
+    expect(restartSize(50)).to.equal(100);
+    expect(restartSize(150)).to.equal(200);
+    expect(restartSize(400)).to.equal(200);
   });
   it('reads the newest attempt as the last one, and counts attempts only past one', () => {
     expect(

@@ -17,8 +17,8 @@ import {
   StatusDot,
 } from '../primitives';
 import { FilterPill } from './Sessions';
-import { fetchBuildTests } from '../api';
-import type { TestAttempt, TestRow, TestSessionLink, TestVariant } from '../types';
+import { fetchBuildTests, testsChanged } from '../api';
+import type { TestAttempt, TestPage, TestRow, TestSessionLink, TestVariant } from '../types';
 import {
   TEST_STATUS_FILTERS,
   attemptsWord,
@@ -30,6 +30,7 @@ import {
   noSessionWord,
   failedSessionNote,
   openWord,
+  restartSize,
   testQuery,
   testWords,
   variantsDiffer,
@@ -42,8 +43,10 @@ type OpenSession = (sessionId: string, at: string | null) => void;
 /**
  * Loads a build's tests a page at a time, shaped like the session list's `useRunPages`: a change
  * of filter clears the rows and loads page one, and an answer to an older filter (or an older
- * page) is dropped. The search waits 300 ms after the last key and is cut to the Hub's bound, so
- * spaces or text past it load nothing new.
+ * page) is dropped. When a verdict changed since the last page the list is read again from the
+ * start, as many rows as were asked for, so that no test falls between two pages. The search
+ * waits 300 ms after the last key and is cut to the Hub's bound, so spaces or text past it load
+ * nothing new.
  */
 function useTestPages(build: string, status: string, q: string) {
   const [rows, setRows] = useState<TestRow[]>([]);
@@ -52,6 +55,8 @@ function useTestPages(build: string, status: string, q: string) {
   const [error, setError] = useState<Error | null>(null);
   const [query, setQuery] = useState(() => testQuery(q));
   const call = useRef(0);
+  const shown = useRef(0);
+  shown.current = rows.length;
 
   useEffect(() => {
     const t = setTimeout(() => setQuery(testQuery(q)), 300);
@@ -63,13 +68,19 @@ function useTestPages(build: string, status: string, q: string) {
       const mine = ++call.current;
       setLoading(true);
       try {
-        const page = await fetchBuildTests(build, {
-          ...(status ? { status } : {}),
-          ...(query ? { q: query } : {}),
-          cursor,
-        });
+        const filters = { ...(status ? { status } : {}), ...(query ? { q: query } : {}) };
+        let from = cursor;
+        let page: TestPage;
+        try {
+          page = await fetchBuildTests(build, { ...filters, cursor });
+        } catch (err) {
+          if (!cursor || !testsChanged(err)) throw err;
+          if (mine !== call.current) return;
+          from = null;
+          page = await fetchBuildTests(build, { ...filters, limit: restartSize(shown.current) });
+        }
         if (mine !== call.current) return;
-        setRows((prev) => (cursor ? mergeTestPages(prev, page.tests) : page.tests));
+        setRows((prev) => (from ? mergeTestPages(prev, page.tests) : page.tests));
         setNext(page.next);
         setError(null);
       } catch (err) {

@@ -585,8 +585,13 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `failed` ends `failed` / `test_failed` unless the test declared its own verdict or the DELETE
   names a `result` (`TestCaseService.failedForEnd`); crashes may still re-file it
   (`keepsHubCategory`). Text from a test goes through `testcases/text.ts` (NUL, surrogates, cuts).
-  Whether a caller may see a build is `buildSeen`, and what comparing two builds means is ADR-0064
-  (contracts pinned by `comparison-contract.pg.spec.ts`; comparison itself not built yet).
+  Whether a caller may see a build is `buildSeen`.
+  `GET /builds/comparison` (ADR-0064, `TestInsights.ts`, rules in `comparison.ts`) compares two
+  builds' newest visible attempts by exact test id and variant, in one read-only `RepeatableRead`
+  transaction: a read added to it takes the transaction's client. Its cursor and `/test-cases`'
+  (`listCursor.ts`) carry a fingerprint of the list, and a list that has moved is 409, since the
+  order follows live verdicts and a test could otherwise be on no page. Wording: a key with no
+  visible attempt is "not observed", never "missing" or "not run".
   Every read of test cases goes through `visibleTestCases` (`RunHistory.ts`): a new surface that
   names a test case's device or session link must ask `TeamVisibility` the same way. Lock order:
   the `Build` row (`FOR NO KEY UPDATE`, since `FOR UPDATE` deadlocks with the foreign key's
@@ -765,6 +770,9 @@ only lengthen it, ADR-0051). `XENON_ARTIFACT_RETENTION_DAYS` and
 organisation's own value wins).
 `XENON_BOOKING_QUIET_MINUTES` (minutes before a booking's start that its device is granted to no
 one else, default 15, 0 to 120, ADR-0057; every Hub must use the same value).
+`XENON_COMPARISON_TIMEOUT_MS` (how long comparing two builds may take in the database, default
+10000, 100 to 60000) and `XENON_COMPARISON_CONCURRENCY` (comparisons read at once per Hub, default
+4, 1 to 50); past either the answer is 503 (ADR-0064).
 `XENON_CLEANUP_TIMEOUT_MS` (how long a Node may take to clean a device, default 180000).
 `XENON_MANUAL_SESSION_GRACE_HOURS` (how long an ended manual session its tester has not kept stays
 before it is purged, whole hours 0 to 168, default 24, ADR-0059; every Hub should use the same value).

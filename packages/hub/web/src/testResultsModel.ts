@@ -95,9 +95,16 @@ export function sourceParts(info: BuildInfo | null | undefined): {
   return parts;
 }
 
+/** The Hub's page, and the most it gives at once. */
+const PAGE = 50;
+const PAGE_MAX = 200;
+
+/** How many tests to ask for when a changed list is read again: what was shown and one page. */
+export const restartSize = (shown: number): number => Math.min(shown + PAGE, PAGE_MAX);
+
 /**
- * Appends a page to what is shown. A test whose verdict changed while "Show more" was pressed
- * can come back on the next page; the copy already shown stays, so it is listed once.
+ * Appends a page to what is shown. The Hub refuses the next page of a list that moved; an older
+ * one does not, and a test may then come back: the copy already shown stays, listed once.
  */
 export function mergeTestPages(shown: TestRow[], page: TestRow[]): TestRow[] {
   const seen = new Set(shown.map((r) => r.testCase));

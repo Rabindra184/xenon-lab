@@ -9,7 +9,16 @@ import type { TeamVisibility } from '../teams/TeamVisibility';
 import { VARIANT_MAX, buildInfoOf, type BuildInfo } from '../testcases/identity';
 import { JsonReportError, readJsonReport } from '../testcases/jsonReport';
 import { ReportError, parseJUnit, type ReportedTest } from '../testcases/junit';
-import { TEST_QUERY_MAX, TestCaseQueryError, type TestCaseReads } from '../testcases/TestCaseReads';
+import { CHANGES, ComparisonRefused } from '../testcases/comparison';
+import {
+  TEST_PAGE_DEFAULT,
+  TEST_PAGE_MAX,
+  TEST_QUERY_MAX,
+  TestCaseQueryError,
+  TestListChanged,
+  type TestCaseReads,
+} from '../testcases/TestCaseReads';
+import type { TestInsights } from '../testcases/TestInsights';
 import {
   ReportRefused,
   type ReportInput,
@@ -148,8 +157,8 @@ function reportFormat(header: string | undefined): 'junit' | 'json' | null {
 }
 
 /** A build name from the query: given once, not blank, within its limit, no NUL. */
-function buildNameOf(req: Request): string | null {
-  const name = req.query.name;
+function buildNameOf(req: Request, key = 'name'): string | null {
+  const name = req.query[key];
   if (typeof name !== 'string' || name.trim() === '' || name.length > MAX_TEXT) return null;
   return name.includes('\u0000') ? null : name;
 }
@@ -161,7 +170,10 @@ function buildNameOf(req: Request): string | null {
  *   GET /              builds, most recently active first (?q=&since=&limit=&before=&beforeName=)
  *   GET /by-name       one build (?name=), with its CI information and test counts; 404 when
  *                      the caller may see no session of it (or, with none, no test or info)
- *   GET /test-cases    its tests, failed first (?name=&status=&q=&limit=&cursor=)
+ *   GET /test-cases    its tests, failed first (?name=&status=&q=&testCase=&limit=&cursor=);
+ *                      409 when they changed since the cursor was given
+ *   GET /comparison    what changed since another build (?name=&baseline=&change=&q=&limit=
+ *                      &cursor=&allowDifferentRepository=), docs/adr/0064
  *   POST /test-results a JUnit XML or JSON report of the build's tests (?name=&variant=)
  *   PUT /info          what the build says about its source: commit, branch, CI run (?name=)
  *
@@ -176,6 +188,7 @@ export function makeV1BuildRouter(
   visibility?: TeamVisibility,
   reports?: BuildReportDeps,
   reads?: Pick<TestCaseReads, 'forBuild'>,
+  insights?: Pick<TestInsights, 'compare'>,
 ): Router {
   const router = Router();
 
@@ -228,12 +241,19 @@ export function makeV1BuildRouter(
       };
       const status = once('status');
       const q = once('q');
+      const testCase = once('testCase');
       const cursor = once('cursor');
       const limitText = once('limit');
-      if (status === null || q === null || cursor === null || limitText === null) {
+      if (
+        status === null ||
+        q === null ||
+        testCase === null ||
+        cursor === null ||
+        limitText === null
+      ) {
         return res
           .status(400)
-          .json({ error: 'status, q, limit and cursor must each be given once' });
+          .json({ error: 'status, q, testCase, limit and cursor must each be given once' });
       }
       if (q !== undefined && q.length > TEST_QUERY_MAX) {
         return res.status(400).json({ error: `q is longer than ${TEST_QUERY_MAX}` });
@@ -252,6 +272,7 @@ export function makeV1BuildRouter(
           await reads.forBuild(orgId, name, {
             ...(status !== undefined && status !== '' && { status }),
             ...(q !== undefined && q.trim() !== '' && { q: q.trim() }),
+            ...(testCase !== undefined && { testCase }),
             ...(cursor !== undefined && cursor !== '' && { cursor }),
             limit,
             scope,
@@ -261,8 +282,64 @@ export function makeV1BuildRouter(
         if (err instanceof TestCaseQueryError) {
           return res.status(400).json({ error: err.message });
         }
+        if (err instanceof TestListChanged) {
+          return res.status(409).json({ error: 'tests_changed', message: err.message });
+        }
         // Never the error's message: it may carry a test's failure text.
         log.error(`Reading the tests of a build failed: ${err?.code ?? err?.name ?? 'error'}`);
+        res.status(500).json({ error: 'internal error' });
+      }
+    });
+  }
+
+  if (insights) {
+    router.get('/comparison', async (req, res) => {
+      const bad = (message: string) => res.status(400).json({ error: 'bad_request', message });
+      const name = buildNameOf(req);
+      const baseline = buildNameOf(req, 'baseline');
+      if (name === null || baseline === null) {
+        return bad('name and baseline are required, each once and at most 200 characters');
+      }
+      const given: Record<string, string | undefined> = {};
+      for (const key of ['change', 'q', 'limit', 'cursor', 'allowDifferentRepository']) {
+        const v = req.query[key];
+        if (v !== undefined && typeof v !== 'string') return bad(`${key} must be given once`);
+        given[key] = v === '' ? undefined : v;
+      }
+      const change = CHANGES.find((c) => c === given.change);
+      if (given.change && !change) return bad(`change must be one of ${CHANGES.join(', ')}`);
+      const q = given.q?.trim() || undefined;
+      if (q && (q.length > TEST_QUERY_MAX || q.includes('\u0000'))) {
+        return bad(`q must be at most ${TEST_QUERY_MAX} characters, with no NUL`);
+      }
+      const limit = given.limit === undefined ? TEST_PAGE_DEFAULT : Number(given.limit);
+      if (!Number.isInteger(limit) || limit < 1) {
+        return bad('limit must be a positive whole number');
+      }
+      const allow = given.allowDifferentRepository;
+      if (allow !== undefined && allow !== 'true' && allow !== 'false') {
+        return bad('allowDifferentRepository must be true or false');
+      }
+      try {
+        const scope = (await visibility?.runScope(req.principal!)) ?? null;
+        res.json(
+          await insights.compare(req.principal!.orgId, {
+            name,
+            baseline,
+            change,
+            q,
+            limit: Math.min(limit, TEST_PAGE_MAX),
+            cursor: given.cursor,
+            allowDifferentRepository: allow === 'true',
+            scope,
+          }),
+        );
+      } catch (err: any) {
+        if (err instanceof ComparisonRefused) {
+          if (err.retryAfterS) res.set('Retry-After', String(err.retryAfterS));
+          return res.status(err.status).json({ error: err.code, message: err.message });
+        }
+        log.error(`Comparing two builds failed: ${err?.code ?? err?.name ?? 'error'}`);
         res.status(500).json({ error: 'internal error' });
       }
     });

@@ -893,6 +893,9 @@ const MAX_REPORT_RETRIES = 3;
 const OPEN_VERDICTS = new Set(['failed', 'unknown', 'not_run', 'running']);
 /** Stops a list whose `next` never ends (a Hub that is not one) from running for ever. */
 const MAX_TEST_PAGES = 500;
+/** How often a list that changed while it was paged is read again, and the wait before each. */
+const MAX_TEST_RESTARTS = 5;
+const TEST_RESTART_WAIT_MS = 1_000;
 /** What to do about a test with several variants in the build: one upload per platform. */
 const VARIANT_HINT =
   'upload one report file per platform with --variant <name> from the start; to finish a partial ' +
@@ -1155,6 +1158,33 @@ function testRows(tests: any[]): TestRow[] {
   return rows;
 }
 
+/**
+ * Every test of a build. A test whose verdict changes while the pages are read moves in the list,
+ * and could be on none of them: the Hub then answers 409 and the list is read from the start. One
+ * that keeps changing is an error, never a list with a test missing.
+ */
+async function allTests(ctx: Context, name: string, status: string | undefined): Promise<any[]> {
+  for (let restart = 0; ; restart++) {
+    try {
+      const tests: any[] = [];
+      let cursor: string | undefined;
+      for (let page = 0; page < MAX_TEST_PAGES; page++) {
+        const { body } = await ctx.client.call('listBuildTestCases', {
+          query: { name, status, limit: 200, cursor },
+        });
+        tests.push(...(Array.isArray(body?.tests) ? body.tests : []));
+        if (typeof body?.next !== 'string' || body.next === '') break;
+        cursor = body.next;
+      }
+      return tests;
+    } catch (err) {
+      if (!(err instanceof ApiError) || err.code !== 'tests_changed') throw err;
+      if (restart >= MAX_TEST_RESTARTS) throw err;
+      await ctx.sleep(TEST_RESTART_WAIT_MS);
+    }
+  }
+}
+
 const buildsTests: Command = {
   name: 'builds tests',
   synopsis: '--build <name> [--status <verdict>] [--all]',
@@ -1164,16 +1194,7 @@ const buildsTests: Command = {
     noPositionals(ctx);
     const name = buildName(ctx);
     const status = ctx.args.strings.status;
-    const tests: any[] = [];
-    let cursor: string | undefined;
-    for (let page = 0; page < MAX_TEST_PAGES; page++) {
-      const { body } = await ctx.client.call('listBuildTestCases', {
-        query: { name, status, limit: 200, cursor },
-      });
-      tests.push(...(Array.isArray(body?.tests) ? body.tests : []));
-      if (typeof body?.next !== 'string' || body.next === '') break;
-      cursor = body.next;
-    }
+    const tests = await allTests(ctx, name, status);
     const rows = testRows(tests);
     // The gate looks at everything fetched, whatever is shown: `--status passed` still fetches
     // a test with a passed and a failed variant, so the gate can fire on its failed one.
