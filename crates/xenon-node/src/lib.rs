@@ -39,7 +39,6 @@ pub mod mp4;
 pub mod native;
 pub mod net_tunnel;
 pub mod network_profile;
-pub mod pasted;
 pub mod process_tree;
 pub mod recording;
 pub mod reinstall;

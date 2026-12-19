@@ -406,6 +406,8 @@ pub const INPUT_DEVICE_PORT: u16 = 8200;
 const IPROXY_STOP_GRACE: Duration = Duration::from_secs(2);
 /// How long a runner may take to answer; it is usually ready in 5–10 s.
 const READY_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long a runner that serves may take to say the screen size.
+const SIZE_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a stopped app may take to be reported as not running.
 const TERMINATE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -598,15 +600,41 @@ impl InputRunner {
             .as_str()
             .or_else(|| session["value"]["sessionId"].as_str());
         let id = id.ok_or_else(|| anyhow!("input runner did not create a session"))?;
-        let (_, size) = http(port, "GET", &format!("/session/{id}/window/size"), None).await?;
-        let points = (
-            size["value"]["width"].as_f64().unwrap_or(0.0),
-            size["value"]["height"].as_f64().unwrap_or(0.0),
-        );
-        if points.0 <= 0.0 || points.1 <= 0.0 {
-            bail!("input runner reported no screen size");
-        }
+        let points = self.screen_size(id, SIZE_TIMEOUT).await?;
         Ok((points, id.to_string()))
+    }
+
+    /// The screen size in points. A runner that has only just started can answer 0 x 0 (seen on a
+    /// real iPhone18,2, iOS 27.2.1), so it is asked again for up to `limit`. Giving up on the
+    /// first such answer failed cleanups and quarantined the phone.
+    async fn screen_size(&mut self, session: &str, limit: Duration) -> Result<(f64, f64)> {
+        let until = Instant::now() + limit;
+        let path = format!("/session/{session}/window/size");
+        loop {
+            let answer = match http(self.port, "GET", &path, None).await {
+                Ok((status, size)) => {
+                    let value = &size["value"];
+                    let points = (
+                        value["width"].as_f64().unwrap_or(0.0),
+                        value["height"].as_f64().unwrap_or(0.0),
+                    );
+                    if points.0 > 0.0 && points.1 > 0.0 {
+                        return Ok(points);
+                    }
+                    // An error's `value` also holds a long stack trace; its message is enough.
+                    let said = match value["message"].as_str() {
+                        Some(message) => message.to_string(),
+                        None => value.to_string(),
+                    };
+                    format!("{status} {}", said.chars().take(200).collect::<String>())
+                }
+                Err(e) => format!("{e:#}"),
+            };
+            if self.xcodebuild.has_exited() || Instant::now() >= until {
+                bail!("input runner reported no screen size; its last answer: {answer}");
+            }
+            sleep(Duration::from_millis(250)).await;
+        }
     }
 
     /// A runner made of trees a test started.
@@ -1719,6 +1747,37 @@ mod tests {
                 .unwrap();
             assert!(started.elapsed() >= Duration::from_secs(1));
             assert_eq!((points, session.as_str()), ((390.0, 844.0), "s1"));
+            runner.stop().await;
+        }
+
+        #[tokio::test]
+        async fn a_runner_that_does_not_know_the_screen_size_yet_is_asked_again() {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("runner.log");
+            std::fs::write(&log, crate::wda::fakes::serving_line(INPUT_DEVICE_PORT)).unwrap();
+            let mut runner = scripted_runner("exec sleep 300", &log);
+            runner.port = crate::wda::fakes::runner_without_a_size(3).await;
+            let (points, _) = runner
+                .wait_ready(&log, Duration::from_secs(60))
+                .await
+                .unwrap();
+            assert_eq!(points, (390.0, 844.0));
+            runner.stop().await;
+        }
+
+        #[tokio::test]
+        async fn a_screen_size_that_never_comes_fails_in_time_and_says_what_was_answered() {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("runner.log");
+            let mut runner = scripted_runner("exec sleep 300", &log);
+            runner.port = crate::wda::fakes::runner_without_a_size(usize::MAX).await;
+            let err = runner
+                .screen_size("s1", Duration::from_millis(600))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("no screen size"), "{err}");
+            assert!(err.contains(r#"200 {"height":0,"width":0}"#), "{err}");
             runner.stop().await;
         }
 

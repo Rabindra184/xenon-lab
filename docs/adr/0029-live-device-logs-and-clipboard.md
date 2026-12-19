@@ -120,8 +120,8 @@ text.
 **Limit: clipboard history is not cleared.** A keyboard that keeps its own history (the Samsung
 keyboard does) still lists every pasted text, and the next user of the phone can open it. Nothing
 here can clear that history, so do not paste secrets into a shared phone. What the app under test
-saved of a text goes only with that app's data, and copying on the phone without a paste leaves no
-record, so cleanup does not touch the clipboard then, as before.
+saved of a text goes only with that app's data. (Copying on the phone without a paste was not
+cleared either until the 2026-12-19 amendment below.)
 
 ## Amendment: iPhone read (2026-12-05)
 
@@ -154,8 +154,32 @@ reports that a wedged pasteboard daemon is recovered only by restarting the phon
 off after 15 s. An Appium test's own clipboard access is untouched. There is still no iPhone
 paste.
 
-**Android is unchanged:** text copied on an Android phone, as opposed to pasted from Remote
-control, is still not cleared between leases.
+**Android was unchanged here:** text copied on an Android phone, as opposed to pasted from Remote
+control, was still not cleared between leases. The next amendment changes that.
+
+## Amendment: every Android cleanup clears the clipboard (2026-12-19)
+
+The isolation test on real phones (`docs/acceptance/2026-12-19-device-isolation-results.md`) found
+that text one user's test copied through Appium was there for the next user, in every round that
+checked. Nothing tells the Node that a test or an app copied text, so a record of who pasted can
+never cover it. Every Android cleanup now does what it did only after a paste: it writes a single
+space over the clipboard and reads it back. `<state>.pasted.json` is gone, and a left-over file is
+ignored.
+
+- A failure is tried once more and then fails the round, which quarantines the device, as before
+  for a pasted text.
+- **A locked device is the one exception.** Android answers no clipboard read while the device is
+  locked with a PIN, but it takes the write: an Android 13 emulator, overwritten while locked, held
+  only the space once unlocked. When the read goes unanswered and `dumpsys trust` says the device is
+  locked, the step is done with the detail `not read back: the device is locked`. Failing instead
+  would quarantine every PIN-locked phone after every lease. A phone that is not locked must read
+  back.
+- It costs about a second a cleanup. `XENON_CLEANUP_KEEP` does not cover it: what the phone's owner
+  had copied is gone too.
+- A keyboard's own clipboard history is still not cleared.
+
+Checked on a Galaxy S9+ (Android 10): text set by one Appium session was gone for the next after this
+cleanup, which also ran beside an open scrcpy stream. The locked case was checked on an emulator only.
 
 ## Verified
 

@@ -206,9 +206,7 @@ impl Agent {
             .with_locations(locations.clone())
             .with_builds(builds.clone()),
         );
-        let streams = Arc::new(
-            Streams::new(&config, book.clone(), inventory.clone()).with_pastes(cleaner.pastes()),
-        );
+        let streams = Arc::new(Streams::new(&config, book.clone(), inventory.clone()));
         let recorder = Arc::new(Recorder::new(&config, uploads.clone(), inventory.clone()));
         let holder = Arc::new(crate::ios_hold::Holder::new(
             config.ios_capture_app.clone(),

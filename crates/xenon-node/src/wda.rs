@@ -406,14 +406,26 @@ pub(crate) mod fakes {
 
     /// Something that answers as a ready runner at once, whoever's it is. Its port.
     pub(crate) async fn answering_runner() -> u16 {
+        runner_without_a_size(0).await
+    }
+
+    /// The same, but its first `empty` answers about the screen size are 0 x 0.
+    pub(crate) async fn runner_without_a_size(empty: usize) -> u16 {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let asked = std::sync::Arc::new(AtomicUsize::new(0));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
+                let asked = asked.clone();
                 tokio::spawn(async move {
                     let request = whole_request(&mut stream).await;
                     let body = if request.contains("/window/size") {
-                        r#"{"value":{"width":390,"height":844}}"#
+                        if asked.fetch_add(1, Ordering::SeqCst) < empty {
+                            r#"{"value":{"width":0,"height":0}}"#
+                        } else {
+                            r#"{"value":{"width":390,"height":844}}"#
+                        }
                     } else if request.starts_with("POST /session") {
                         r#"{"value":{"sessionId":"s1"}}"#
                     } else {

@@ -7,6 +7,16 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Fixed
 
+- **Text a test copied on an Android phone is cleared when its session ends** (ADR-0029, amended
+  2026-12-19). Before, only text pasted through Remote control was, and the next user could read the
+  rest. A phone whose clipboard cannot be cleared is quarantined; on one locked with a PIN, which
+  nothing may read, the overwrite is not read back. The phone owner's own copied text goes too,
+  whatever `XENON_CLEANUP_KEEP` says.
+- **A phone unplugged while it is being cleaned is cleaned when it comes back**, not quarantined
+  (ADR-0013, amended 2026-12-19). A phone that stays listed but unreachable is quarantined after three
+  tries. Upgrade the Hub and its Nodes both: either one alone behaves as before.
+- **An iPhone is no longer quarantined because its input runner did not know the screen size at
+  first**: the Node asks again for up to 15 s, and names the phone's last answer if it never comes.
 - **An iPhone waiting for its passcode is named as that.** iOS asks for the passcode on the phone
   ("Enable UI Automation") before it lets WebDriverAgent or the input runner work. When nobody
   entered it, the error suggested an expired profile or a locked phone; it now says to start again

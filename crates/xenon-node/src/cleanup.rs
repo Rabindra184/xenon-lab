@@ -18,8 +18,8 @@ use crate::device_config::{self, Orientation, Shown, CLOCK_TOLERANCE_S, SETTINGS
 use crate::ios::InputRunner;
 use crate::ios_device::{IosDevice, Usb, LANGUAGE, LANGUAGE_SETTLE};
 use crate::ios_location::{IosLocations, LocationSim};
-use crate::pasted::Pastes;
 use crate::reinstall::{BuildSource, Fetched, Installed};
+use crate::scrcpy::Cleared;
 use crate::screen_lock::{self, Removed, ScreenLocks};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
@@ -74,6 +74,8 @@ const REINSTALL_MIN_BUDGET: Duration = Duration::from_secs(100);
 const REINSTALL_TAIL: Duration = Duration::from_secs(10);
 /// Answer before the Hub gives up on the command, so it gets a definite `cleanup_timeout`.
 const DEADLINE_MARGIN: Duration = Duration::from_secs(3);
+/// How long asking whether the device is still attached may take; within `DEADLINE_MARGIN`.
+const ATTACHED_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Xenon's and Appium's own helpers: never removed or cleared.
 const BUILTIN_KEEP_PREFIXES: &[&str] = &["dev.xenon.", "io.appium.", "com.facebook.WebDriverAgent"];
@@ -819,7 +821,7 @@ async fn list_ios_apps(program: &str, udid: &str, limits: ListLimits) -> Result<
 
 /// Empties a device's clipboard, given adb's path and the serial.
 pub type ClipboardWipe =
-    Arc<dyn Fn(String, String) -> BoxFuture<'static, Result<()>> + Send + Sync>;
+    Arc<dyn Fn(String, String) -> BoxFuture<'static, Result<Cleared>> + Send + Sync>;
 
 /// The settings each device had at its current grant, until its cleanup puts them back, kept in
 /// a file beside the Node state so a restart does not lose them. Shared with `device.configure`,
@@ -900,8 +902,6 @@ pub struct Cleaner {
     settings: Arc<SettingsStore>,
     /// Screen-lock PINs sessions set through `device.configure`, until removed (docs/adr/0055).
     screen_locks: Arc<ScreenLocks>,
-    /// Devices text was pasted into through Remote control, until their clipboard is cleared.
-    pastes: Arc<Pastes>,
     wipe_clipboard: ClipboardWipe,
     /// The iPhone's own services; the attached device, except in tests.
     ios: Box<dyn IosDevice>,
@@ -931,9 +931,14 @@ impl Cleaner {
             baselines: Mutex::new(read(&path)),
             settings: Arc::new(SettingsStore::open(path.with_extension("settings.json"))),
             screen_locks: Arc::new(ScreenLocks::open(path.with_extension("screen-locks.json"))),
-            pastes: Arc::new(Pastes::open(path.with_extension("pasted.json"))),
             wipe_clipboard: Arc::new(|adb, udid| {
-                Box::pin(async move { crate::scrcpy::clear_clipboard(&adb, &udid).await })
+                Box::pin(async move {
+                    // The unit tests' fake adb runs no scrcpy-server.
+                    if cfg!(test) {
+                        return Ok(Cleared::ReadBack);
+                    }
+                    crate::scrcpy::clear_clipboard(&adb, &udid).await
+                })
             }),
             path,
             baseline_timeout: BASELINE_TIMEOUT,
@@ -1016,32 +1021,42 @@ impl Cleaner {
         self.screen_locks.clone()
     }
 
-    /// The record `stream.rs` adds a device to before pasting into it.
-    pub fn pastes(&self) -> Arc<Pastes> {
-        self.pastes.clone()
-    }
-
     pub fn with_clipboard_wipe(mut self, wipe: ClipboardWipe) -> Self {
         self.wipe_clipboard = wipe;
         self
     }
 
-    /// Clear the clipboard of a device text was pasted into (docs/adr/0029). A failure keeps the
-    /// record and fails the round: the next user must not read it.
-    async fn clear_pasted_clipboard(&self, udid: &str) -> Result<Step, Failure> {
-        const STEP: &str = "clear_pasted_clipboard";
-        if !self.pastes.contains(udid) {
-            return Ok(skipped(STEP, "nothing was pasted"));
-        }
-        timeout(
-            STEP_TIMEOUT,
-            (self.wipe_clipboard)(self.adb.clone(), udid.to_string()),
-        )
-        .await
-        .map_err(|_| failed("clearing the pasted clipboard timed out"))?
-        .map_err(|e| failed(format!("clearing the pasted clipboard: {e:#}")))?;
-        self.pastes.forget(udid);
-        Ok(done(STEP, None))
+    /// Clear an Android device's clipboard, whoever filled it: a test copies through Appium or in
+    /// an app, and nothing tells the Node (docs/adr/0029). A second failure fails the round: the
+    /// next user must not read it.
+    async fn clear_clipboard(&self, udid: &str) -> Result<Step, Failure> {
+        let wipe = || async {
+            timeout(
+                STEP_TIMEOUT,
+                (self.wipe_clipboard)(self.adb.clone(), udid.to_string()),
+            )
+            .await
+            .map_err(|_| failed("clearing the clipboard timed out"))?
+            .map_err(|e| failed(format!("clearing the clipboard: {e:#}")))
+        };
+        let cleared = match wipe().await {
+            Ok(cleared) => cleared,
+            Err(f) => {
+                warn!(
+                    device = udid,
+                    error = f.message,
+                    "clearing the clipboard failed; trying once more"
+                );
+                wipe().await?
+            }
+        };
+        Ok(done(
+            "clear_clipboard",
+            match cleared {
+                Cleared::ReadBack => None,
+                Cleared::WhileLocked => Some("not read back: the device is locked".into()),
+            },
+        ))
     }
 
     /// Remove a screen lock a session set (docs/adr/0055), first: a phone left locked with a PIN
@@ -1866,7 +1881,10 @@ impl Cleaner {
                     })),
                 )
             }
-            Ok(Err(failure)) => {
+            Ok(Err(mut failure)) => {
+                if self.went_away(platform, udid, Some(&failure)).await {
+                    failure.code = "device_unreachable";
+                }
                 warn!(
                     device = udid,
                     code = failure.code,
@@ -1879,7 +1897,11 @@ impl Cleaner {
                 warn!(device = udid, "cleanup did not finish before its deadline");
                 CommandResult::error(
                     id,
-                    "cleanup_timeout",
+                    if self.went_away(platform, udid, None).await {
+                        "device_unreachable"
+                    } else {
+                        "cleanup_timeout"
+                    },
                     format!("cleanup did not finish within {} s", budget.as_secs()),
                 )
             }
@@ -1914,6 +1936,30 @@ impl Cleaner {
             Shown::Landscape => Err(failed(
                 "the iPhone stayed in landscape after being asked to turn back to portrait",
             )),
+        }
+    }
+
+    /// Whether a failed or overrun round says only that the phone went away: its cable was pulled,
+    /// or it re-enumerated, at whatever step. The Hub then cleans it when it is back instead of
+    /// quarantining it.
+    async fn went_away(&self, platform: Platform, udid: &str, failure: Option<&Failure>) -> bool {
+        if crate::simulator::is_simulator(udid) {
+            return false;
+        }
+        if failure.is_some_and(|f| f.code != "cleanup_failed") {
+            return false;
+        }
+        match platform {
+            Platform::Android => {
+                match tool(&self.adb, &["-s", udid, "get-state"], ATTACHED_TIMEOUT).await {
+                    Ok(state) => state.trim() != "device",
+                    Err(f) => f.code == "cleanup_failed" && !f.timed_out,
+                }
+            }
+            Platform::Ios => {
+                failure.is_some_and(device_gone)
+                    || timeout(ATTACHED_TIMEOUT, self.ios.attached(udid)).await == Ok(false)
+            }
         }
     }
 
@@ -2198,7 +2244,7 @@ impl Cleaner {
 
         // After the app in front is stopped, so nothing puts the text back.
         if platform == Platform::Android {
-            report.steps.push(self.clear_pasted_clipboard(udid).await?);
+            report.steps.push(self.clear_clipboard(udid).await?);
         }
 
         // Port forwards. Appium's are gone with Appium; on Android also drop any other forward to
@@ -3052,68 +3098,44 @@ eval "$*"
         assert_eq!(cleaner.screen_locks().get("SER"), None);
     }
 
-    /// Text pasted through Remote control is cleared before the device is handed on; one that
-    /// cannot be cleared fails the round and stays recorded (docs/adr/0029).
+    /// Nothing tells the Node that a test copied text, so every round clears the clipboard; one
+    /// that cannot be cleared fails the round.
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_cleanup_round_clears_a_pasted_clipboard_or_fails() {
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-        let dir = tempfile::tempdir().unwrap();
-        let adb = fake_adb(dir.path());
-        let refuse = Arc::new(AtomicBool::new(true));
-        let wipes = Arc::new(AtomicUsize::new(0));
-        let wipe: ClipboardWipe = {
-            let (refuse, wipes) = (refuse.clone(), wipes.clone());
-            Arc::new(move |_adb: String, _udid: String| {
-                let (refuse, wipes) = (refuse.clone(), wipes.clone());
+    async fn every_android_cleanup_clears_the_clipboard_or_fails() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        for (failures, wipes, cleaned) in [(0, 1, true), (1, 2, true), (2, 2, false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let asked = Arc::new(AtomicUsize::new(0));
+            let count = asked.clone();
+            let cleaner = Cleaner::new(
+                fake_adb(dir.path()).display().to_string(),
+                "x".into(),
+                Vec::new(),
+                dir.path().join("node.cleanup.json"),
+            )
+            .with_clipboard_wipe(Arc::new(move |_adb, _udid| {
+                let n = count.fetch_add(1, Ordering::SeqCst);
                 Box::pin(async move {
-                    wipes.fetch_add(1, Ordering::SeqCst);
-                    anyhow::ensure!(
-                        !refuse.load(Ordering::SeqCst),
-                        "the clipboard still holds text"
-                    );
-                    Ok(())
+                    anyhow::ensure!(n >= failures, "the clipboard was not overwritten");
+                    Ok(Cleared::WhileLocked)
                 })
-            })
-        };
-        let cleaner = Cleaner::new(
-            adb.display().to_string(),
-            "x".into(),
-            Vec::new(),
-            dir.path().join("node.cleanup.json"),
-        )
-        .with_clipboard_wipe(wipe);
-        let step = |result: &CommandResult| {
-            result.result.as_ref().unwrap()["steps"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|s| s["step"] == "clear_pasted_clipboard")
-                .unwrap()["status"]
-                .clone()
-        };
-
-        // Nothing pasted: nothing is touched.
-        let untouched = cleaner
-            .run(&command(), Some(Platform::Android), 0, Runners::none())
-            .await;
-        assert_eq!(step(&untouched), "skipped");
-        assert_eq!(wipes.load(Ordering::SeqCst), 0);
-
-        cleaner.pastes().record("SER").unwrap();
-        let failed = cleaner
-            .run(&command(), Some(Platform::Android), 0, Runners::none())
-            .await;
-        let error = failed.error.expect("the round fails");
-        assert!(error.message.contains("clipboard"), "{}", error.message);
-        assert!(cleaner.pastes().contains("SER"));
-
-        refuse.store(false, Ordering::SeqCst);
-        let cleaned = cleaner
-            .run(&command(), Some(Platform::Android), 0, Runners::none())
-            .await;
-        assert_eq!(step(&cleaned), "done");
-        assert!(!cleaner.pastes().contains("SER"));
+            }));
+            let result = cleaner
+                .run(&command(), Some(Platform::Android), 0, Runners::none())
+                .await;
+            assert_eq!(asked.load(Ordering::SeqCst), wipes);
+            if cleaned {
+                let body = result.result.unwrap();
+                let cleared = step(&body, "clear_clipboard");
+                assert_eq!(cleared["status"], "done");
+                assert!(cleared["detail"].as_str().unwrap().contains("locked"));
+            } else {
+                let error = result.error.unwrap();
+                assert_eq!(error.code, "cleanup_failed");
+                assert!(error.message.contains("clipboard"), "{error:?}");
+            }
+        }
     }
 
     #[cfg(unix)]
@@ -4117,6 +4139,77 @@ esac
             error.message,
             "settings not restored: InvertDisplayEnabledByiTunes"
         );
+    }
+
+    /// A phone whose cable was pulled: usbmuxd no longer lists it.
+    struct Unplugged(FakePhone);
+    impl IosDevice for Unplugged {
+        fn settings<'a>(&'a self, udid: &'a str) -> BoxFuture<'a, Result<Settings>> {
+            self.0.settings(udid)
+        }
+        fn set_setting<'a>(
+            &'a self,
+            udid: &'a str,
+            key: &'a str,
+            value: &'a str,
+        ) -> BoxFuture<'a, Result<()>> {
+            self.0.set_setting(udid, key, value)
+        }
+        fn wipe_container<'a>(&'a self, _: &'a str, _: &'a str) -> BoxFuture<'a, Result<bool>> {
+            Box::pin(async { anyhow::bail!("usbmuxd does not list the device") })
+        }
+        fn attached<'a>(&'a self, _: &'a str) -> BoxFuture<'a, bool> {
+            Box::pin(async { false })
+        }
+    }
+
+    /// Pulled at any step, not only while its apps are listed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_iphone_unplugged_during_its_cleanup_is_unreachable_not_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut cleaner, calls, settings) = ios_cleaner(dir.path(), None);
+        cleaner.ios = Box::new(Unplugged(FakePhone {
+            calls: calls.clone(),
+            settings,
+            stuck: None,
+            comes_back: Mutex::new(0),
+        }));
+        let result = cleaner
+            .run(&command(), Some(Platform::Ios), 0, startable(&calls))
+            .await;
+        let error = result.error.unwrap();
+        assert_eq!(error.code, "device_unreachable", "{error:?}");
+        assert!(error.message.contains("usbmuxd"), "{error:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_android_phone_unplugged_during_its_cleanup_is_unreachable_not_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let adb = dir.path().join("adb");
+        // There for the first question, gone at the next.
+        crate::test_support::write_script(
+            &adb,
+            &format!(
+                r#"#!/bin/sh
+case "$*" in *get-state*) [ -f "{0}/out" ] || {{ touch "{0}/out"; echo device; exit; }} ;; esac
+echo "adb: device 'SER' not found" >&2; exit 1
+"#,
+                dir.path().display()
+            ),
+        );
+        let cleaner = Cleaner::new(
+            adb.display().to_string(),
+            "x".into(),
+            Vec::new(),
+            dir.path().join("node.cleanup.json"),
+        );
+        let result = cleaner
+            .run(&command(), Some(Platform::Android), 0, Runners::none())
+            .await;
+        let error = result.error.unwrap();
+        assert_eq!(error.code, "device_unreachable", "{error:?}");
     }
 
     #[cfg(unix)]

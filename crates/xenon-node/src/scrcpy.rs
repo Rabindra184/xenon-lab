@@ -781,13 +781,26 @@ pub fn get_clipboard() -> Vec<u8> {
 }
 
 const CLEAR_SEQUENCE: u64 = 1;
-/// Written over a pasted text. Not the empty string: a Galaxy S9+ read back empty and still
+/// Written over what a session copied or pasted. Not the empty string: a Galaxy S9+ read back empty and still
 /// pasted the old text.
 const OVERWRITE: &str = " ";
 
-/// Overwrite the clipboard over a control socket and read it back. The server acknowledges a set
-/// whether or not it worked, so only the overwrite read back counts.
-async fn confirm_cleared<S>(control: &mut S) -> Result<()>
+/// How long the server may take to read the clipboard back; it answers at once when it can.
+const READ_BACK_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// How a clipboard was cleared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cleared {
+    /// The overwrite was read back.
+    ReadBack,
+    /// Written, but not read back: Android lets nothing read the clipboard of a locked device.
+    WhileLocked,
+}
+
+/// Overwrite the clipboard over a control socket and read it back; `false` when the server did not
+/// answer the read within `limit`. It acknowledges a set whether or not it worked, so only the
+/// overwrite read back proves it.
+async fn confirm_cleared<S>(control: &mut S, limit: Duration) -> Result<bool>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
@@ -806,10 +819,10 @@ where
         bail!("unexpected answer to clearing the clipboard");
     }
     let mut reply = [0u8; 5];
-    control
-        .read_exact(&mut reply)
-        .await
-        .context("the clipboard was not read back")?;
+    let Ok(read) = timeout(limit, control.read_exact(&mut reply)).await else {
+        return Ok(false);
+    };
+    read.context("the clipboard was not read back")?;
     if reply[0] != 0 {
         bail!("unexpected answer to reading the clipboard");
     }
@@ -825,12 +838,20 @@ where
     if text != OVERWRITE.as_bytes() {
         bail!("the clipboard was not overwritten");
     }
-    Ok(())
+    Ok(true)
+}
+
+/// Whether `dumpsys trust` says the device is locked for the user in front.
+fn locked(trust: &str) -> bool {
+    trust
+        .lines()
+        .any(|l| l.contains("(current)") && l.contains("deviceLocked=1"))
 }
 
 /// Overwrite the device's clipboard through a control-only scrcpy session. It neither wakes the
-/// screen nor changes a setting.
-pub async fn clear_clipboard(adb_path: &str, serial: &str) -> Result<()> {
+/// screen nor changes a setting. A device that gives no read-back must say it is locked: there the
+/// write still takes (an Android 13 emulator with a PIN held only the overwrite once unlocked).
+pub async fn clear_clipboard(adb_path: &str, serial: &str) -> Result<Cleared> {
     let options = [
         "video=false",
         "audio=false",
@@ -843,9 +864,20 @@ pub async fn clear_clipboard(adb_path: &str, serial: &str) -> Result<()> {
     let (mut server, port, _forward) = launch(adb_path, serial, &options).await?;
     // With neither video nor audio, the first socket is the control socket.
     let mut control = first_socket(port, &mut server).await?;
-    timeout(Duration::from_secs(10), confirm_cleared(&mut control))
-        .await
-        .context("clearing the clipboard timed out")?
+    let read_back = timeout(
+        Duration::from_secs(10),
+        confirm_cleared(&mut control, READ_BACK_TIMEOUT),
+    )
+    .await
+    .context("clearing the clipboard timed out")??;
+    if read_back {
+        return Ok(Cleared::ReadBack);
+    }
+    let trust = adb(adb_path, serial, &["shell", "dumpsys", "trust"]).await?;
+    if !locked(&trust) {
+        bail!("the clipboard was not read back");
+    }
+    Ok(Cleared::WhileLocked)
 }
 
 /// Ask the server to restart its encoder (`RESET_VIDEO`, no payload). It answers with a new
@@ -912,6 +944,14 @@ mod tests {
 
     /// Play the server's side: take the Node's two messages and answer `replies`.
     async fn confirm_against(replies: &[u8]) -> Result<Vec<u8>> {
+        let (read_back, sent) = answered(replies, false).await?;
+        assert!(read_back);
+        Ok(sent)
+    }
+
+    /// Whether the overwrite was read back, and what the Node sent. With `open` the server keeps
+    /// the socket after its replies, as a real one does.
+    async fn answered(replies: &[u8], open: bool) -> Result<(bool, Vec<u8>)> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let (mut node, mut server) = tokio::io::duplex(256);
         let replies = replies.to_vec();
@@ -919,12 +959,32 @@ mod tests {
             let mut sent = vec![0u8; set_clipboard(CLEAR_SEQUENCE, " ", false).len() + 2];
             server.read_exact(&mut sent).await.unwrap();
             server.write_all(&replies).await.unwrap();
-            sent
+            (sent, open.then_some(server))
         });
-        let result = confirm_cleared(&mut node).await;
-        let sent = answer.await.unwrap();
+        let result = confirm_cleared(&mut node, Duration::from_millis(50)).await;
+        let (sent, _server) = answer.await.unwrap();
         assert_eq!(sent[sent.len() - 2..], get_clipboard()[..]);
-        result.map(|()| sent)
+        result.map(|read_back| (read_back, sent))
+    }
+
+    /// What a device locked with a PIN does: it takes the write and never answers the read.
+    #[tokio::test]
+    async fn a_clipboard_that_cannot_be_read_is_not_called_read_back() {
+        let ack = [&[1u8][..], &CLEAR_SEQUENCE.to_be_bytes()].concat();
+        let (read_back, _) = answered(&ack, true).await.unwrap();
+        assert!(!read_back);
+    }
+
+    #[test]
+    fn only_the_user_in_front_makes_a_device_locked() {
+        let user = |name: &str, current: &str, locked: u8| {
+            format!(" User \"{name}\" (id=0, flags=0x13){current}: trusted=0, trustManaged=0, deviceLocked={locked}, strongAuthRequired=0x0\n")
+        };
+        let owner = |locked| user("Owner", " (current)", locked);
+        assert!(locked(&owner(1)));
+        assert!(!locked(&owner(0)));
+        assert!(!locked(&(owner(0) + &user("Work", "", 1))));
+        assert!(!locked(""));
     }
 
     /// The server's ACK says only that it handled the message, not that the clipboard changed

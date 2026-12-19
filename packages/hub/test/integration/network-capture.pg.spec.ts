@@ -168,6 +168,17 @@ const PEM =
     if (server) await new Promise((resolve) => server.close(resolve));
   });
 
+  /** The sessions once each has its `captureCa`, which is saved after the create is answered. */
+  async function withCaptureCa(ids: string[]): Promise<any[]> {
+    const until = Date.now() + 5_000;
+    for (;;) {
+      const rows = await db.session.findMany({ where: { id: { in: ids } } });
+      const saved = rows.filter((r: any) => r.captureCa !== null).length;
+      if (saved === ids.length || Date.now() > until) return rows;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  }
+
   it("audits whether the Node put its CA in the emulator's trust store (XEN-136)", async () => {
     await start();
     node.automationStartExtra = { capture: { ca: 'installed' } };
@@ -203,7 +214,7 @@ const PEM =
     const ids = audited
       .filter((e) => e.action === 'session.network_capture')
       .map((e) => e.target.id as string);
-    const rows = await db.session.findMany({ where: { id: { in: ids } } });
+    const rows = await withCaptureCa(ids);
     expect(ids.map((id) => rows.find((r: any) => r.id === id)?.captureCa)).to.deep.equal([
       'installed',
       'no_root',
@@ -345,7 +356,7 @@ const PEM =
     ).body.value.sessionId;
     const entry = audited.find((e) => e.action === 'session.network_capture');
     expect(entry?.detail).to.include({ caInstalled: false, caReason: 'ios_profile' });
-    const row = await db.session.findUnique({ where: { id: entry!.target.id } });
+    const [row] = await withCaptureCa([entry!.target.id as string]);
     expect(row.captureCa).to.equal('ios_profile');
     await quit(id).expect(200);
   });
