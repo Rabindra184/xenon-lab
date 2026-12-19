@@ -100,12 +100,15 @@ export function BuildInsights({
 }) {
   const { baseline, change } = place;
   const [picking, setPicking] = useState(false);
+  // The same baseline picked again is asked for again; only Cancel goes back to what was read.
+  const [picks, setPicks] = useState(0);
   // Why the baseline the page had is no longer one, shown over the picker until another is picked.
   const [dropped, setDropped] = useState<string | null>(null);
   const top = useRef<HTMLDivElement>(null);
 
   const pick = (name: string) => {
     setPicking(false);
+    setPicks((n) => n + 1);
     setDropped(null);
     // The list that held the focus goes away with the choice.
     top.current?.focus();
@@ -140,7 +143,7 @@ export function BuildInsights({
         <div hidden={picking}>
           <Comparison
             // Another baseline is another comparison: nothing of the last one is kept.
-            key={baseline}
+            key={`${picks}:${baseline}`}
             build={build}
             baseline={baseline}
             change={change}
@@ -439,13 +442,13 @@ function Comparison({
   const refused = refusal && (
     <div className="flex flex-col gap-3 p-4">
       {refusal.kind === 'older_hub' && (
-        <p className="m-0 text-[13px] leading-5 text-text-secondary">
+        <p role="alert" className="m-0 text-[13px] leading-5 text-text-secondary">
           This Hub cannot compare builds yet. Update it to use this tab; Tests and Sessions work as
           before.
         </p>
       )}
       {refusal.kind === 'different_repository' && (
-        <p className="m-0 text-[13px] leading-5 text-text-secondary">
+        <p role="alert" className="m-0 text-[13px] leading-5 text-text-secondary">
           These builds are of different repositories, so a test with the same id may not be the same
           test.
         </p>
