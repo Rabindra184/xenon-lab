@@ -54,6 +54,10 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Fixed
 
+- **Selector Health counts right when the Hub's clock runs ahead of Postgres's.** Clean builds just
+  after a selector was marked fixed did not count towards verifying it, and the newest heals were
+  missing from the summary's current window. Marking fixed now uses Postgres's clock, as the finds
+  do, and a window that reaches today has no upper bound.
 - **A revoked Node's devices are quarantined, not left in cleanup** (ADR-0013). A device whose
   session was running when its Node was revoked used to stay in `CLEANUP` for good, unusable and
   with no reason shown, and so did an unreachable one whose Node row is missing or that has none.

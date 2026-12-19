@@ -693,7 +693,10 @@ class RecordingSink implements AuditSink {
 
       const purged = await sessionOf('m2');
       await end(purged);
-      expect(await new ManualSessionSweeper({ db, graceMs: 0 }).sweep()).to.deep.equal({
+      // With no grace the sweep must read the clock that stamped the end, this process's: Postgres's
+      // may run behind it.
+      const now = () => new Date(Date.now() + 1_000);
+      expect(await new ManualSessionSweeper({ db, graceMs: 0, now }).sweep()).to.deep.equal({
         purged: 1,
       });
       expect(await db.session.count({ where: { id: purged } })).to.equal(0);
