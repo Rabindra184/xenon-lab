@@ -33,6 +33,10 @@ token, until it is **restored**; a restored Node needs a new enrollment.
   15 seconds.
 - A Hub holding the connection other than the one asked drops it at the next heartbeat.
 - Revoking does not delete the Node or its history.
+- A device whose lease the revoke ended is quarantined by the cleanup sweep, not cleaned: nothing
+  can clean it until the Node is restored and reconnects (ADR-0013, 2026-12-18). Unquarantine it
+  after that and it is cleaned before anyone else gets it. Such devices are listed under "Needs
+  attention" in lab health as quarantined, though the revoked Node itself is not.
 
 **Routes** (`/xenon/api/v1/nodes/:nodeId`): `POST|DELETE drain`, `POST revoke`, `POST restore`.
 They need `nodes:enroll`: whoever may add a Node to the organisation may take it out. Each is

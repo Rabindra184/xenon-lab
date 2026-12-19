@@ -20,7 +20,6 @@ version, set from the release tag (`.github/workflows/release.yml`).
   Every Rust Node since 0.2.0 runs the command; upgrade any older Node before the Hub. A grant the
   client never received still returns the device at once.
 
-
 ### Changed
 
 - **Node 24, the active LTS, everywhere Xenon is built or shipped.** CI, the release and the
@@ -46,6 +45,15 @@ version, set from the release tag (`.github/workflows/release.yml`).
   shipped since it calls Prisma directly, are gone.
 
 ### Fixed
+
+- **A revoked Node's devices are quarantined, not left in cleanup** (ADR-0013). A device whose
+  session was running when its Node was revoked used to stay in `CLEANUP` for good, unusable and
+  with no reason shown, and so did an unreachable one whose Node row is missing or that has none.
+  It is now quarantined with a reason that names the cause, and listed under "Needs attention".
+  After a Node is restored and reconnects, unquarantine its devices to have them cleaned (before,
+  they were cleaned on reconnect with no step). A device whose Node is only offline still waits.
+- **A phone moved to another Node with a cleanup still owed is cleaned there first** (ADR-0013).
+  Its new Node's row used to start free, so the next session got the previous one's apps and data.
 
 - **The dashboard builds with Vite 6.4.6** (was 5.4.21). CVE-2026-140097 (remote code execution
   through Vite's `__vite-browser-external` module) has no 5.x fix and failed the dependency scan

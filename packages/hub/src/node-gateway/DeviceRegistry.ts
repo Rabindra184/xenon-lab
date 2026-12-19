@@ -141,6 +141,18 @@ export class DeviceRegistry {
               connectionState: connectionTransition(ConnectionState.DISCONNECTED, connectionEvent),
             },
           });
+          // The same phone moved here from another Node with a cleanup still owed there (ADR-0013):
+          // its data came with it. Open a round on this row too, so `acquire` skips it and the
+          // cleanup sweep cleans it before anyone gets it.
+          await tx.$queryRawUnsafe(
+            `UPDATE "Device" d SET cleanup_id = gen_random_uuid()::text,
+                    cleanup_attempts = 0, cleanup_not_before = NULL
+              WHERE d.udid = $1 AND d.host = $2 AND d.cleanup_id IS NULL
+                AND EXISTS (SELECT 1 FROM "Device" o WHERE o.udid = $1 AND o.host <> $2
+                             AND o.cleanup_id IS NOT NULL)`,
+            reported.udid,
+            node.name,
+          );
           summary.added++;
           continue;
         }
