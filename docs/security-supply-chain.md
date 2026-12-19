@@ -161,3 +161,19 @@ they are not scanned or pinned here.
   (`packageManager` in `package.json`, used by CI and the image build). It is a build tool, not
   in any lockfile or shipped image, so no gate sees it. Moving to pnpm 10 changes how install
   scripts run (Prisma, sharp), so it is its own change.
+
+## Cleared in v0.5 (2026-12-18)
+
+`.trivyignore.yaml` is empty: both gates pass with no exception.
+
+- **OpenTelemetry 2.x** (2.12.2 and 0.223.3) carries the fixed Jaeger propagator. **zod 4**
+  replaces zod 3; every package that used zod 3 accepts 4 as a peer. Vite moved to 6.4.6, then
+  8, in their own changes.
+- **Hub image**: Node 24 (`node:24-slim`), as in CI. The image has not shipped npm since it
+  started calling Prisma's binary directly, so the nine entries scoped to npm's own directory
+  matched nothing and were removed after a scan of the image with no ignore file found no HIGH
+  or CRITICAL finding.
+- **pnpm 10.34.10** replaces 9.0.0 everywhere it is installed (`packageManager`, the image build,
+  the `xenon-test` action). It runs a dependency's install script only when `pnpm.onlyBuiltDependencies`
+  in the root `package.json` names it: Prisma's. A new dependency that needs its
+  install script must be added there; pnpm prints the ones it skipped.
