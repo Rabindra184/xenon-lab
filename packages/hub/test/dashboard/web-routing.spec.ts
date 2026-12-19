@@ -8,10 +8,11 @@ import {
   parseAppRoute,
   rememberLinkedPage,
   forgetLinkedItem,
-  keptLinkedItem,
+  keptLinkedPage,
   routeHash,
   routeKey,
 } from '../../web/src/routing';
+import type { InsightsPlace } from '../../web/src/routing';
 import { parseConsentRoute, parseLinkRoute, parseWatchRoute } from '../../web/src/auth';
 import { parseSsoRoute } from '../../web/src/ssoModel';
 
@@ -251,8 +252,76 @@ describe('dashboard page routes (web/src/routing)', () => {
         getItem: (k: string) => m.get(k) ?? null,
       };
       rememberLinkedPage(`#/builds?name=${encodeURIComponent(name)}`, tab, tab);
-      expect(keptLinkedItem('builds', tab)).to.equal(name);
-      expect(keptLinkedItem('sessions', tab)).to.equal(null);
+      expect(keptLinkedPage('builds', tab)?.item ?? null).to.equal(name);
+      expect(keptLinkedPage('sessions', tab)?.item ?? null).to.equal(null);
+    });
+  });
+
+  describe("a build's comparison in the address (&tab=insights)", () => {
+    const name = 'nightly 43 / android & iOS';
+    const baseline = 'nightly 42 &change=added?#';
+    const at = (insights: InsightsPlace) => pageHash('builds', '', name, insights);
+    const q = (s: string) => encodeURIComponent(s);
+
+    it('writes the comparison in one order and reads the same one back', () => {
+      const places: InsightsPlace[] = [
+        { baseline: null, change: null },
+        { baseline, change: null },
+        { baseline, change: 'new_failure' },
+      ];
+      for (const insights of places) {
+        const hash = pageHash('builds', '#/?org=acme', name, insights);
+        expect(parseAppLocation(hash)).to.deep.equal({ route: 'builds', item: name, insights });
+        expect(pageHash('builds', hash, name, parseAppLocation(hash)!.insights)).to.equal(hash);
+      }
+      expect(pageHash('builds', '#/?org=acme', name, places[2])).to.equal(
+        `#/builds?name=${q(name)}&tab=insights&baseline=${q(baseline)}&change=new_failure&org=acme`,
+      );
+    });
+
+    it('drops a baseline that is the build itself or too long, and a change nobody knows', () => {
+      const none = { baseline: null, change: null };
+      const read = (rest: string) =>
+        parseAppLocation(`#/builds?name=${q(name)}&tab=insights${rest}`)?.insights;
+      expect(read(`&baseline=${q(name)}&change=added`)).to.deep.equal(none);
+      expect(read(`&baseline=${'a'.repeat(201)}`)).to.deep.equal(none);
+      expect(read('&change=added')).to.deep.equal(none);
+      expect(read(`&baseline=${q(baseline)}&change=toString`)).to.deep.equal({
+        baseline,
+        change: null,
+      });
+    });
+
+    it("is only a build's, and only on its own tab", () => {
+      expect(parseAppLocation(`#/builds?tab=insights&baseline=x`)).to.deep.equal({
+        route: 'builds',
+        item: null,
+      });
+      expect(parseAppLocation(`#/builds?name=a&tab=tests&baseline=x`)).to.deep.equal({
+        route: 'builds',
+        item: 'a',
+      });
+      expect(pageHash('builds', at({ baseline, change: null }), 'other')).to.equal(
+        '#/builds?name=other',
+      );
+      expect(pageHash('sessions', '', 'abc', { baseline, change: null })).to.equal(
+        '#/sessions/abc',
+      );
+    });
+
+    it('is kept through a sign-in that leaves the page', () => {
+      const m = new Map<string, string>();
+      const tab = {
+        setItem: (k: string, v: string) => void m.set(k, v),
+        getItem: (k: string) => m.get(k) ?? null,
+      };
+      const insights: InsightsPlace = { baseline, change: 'recovered' };
+      rememberLinkedPage(at(insights), tab, tab);
+      expect(keptLinkedPage('builds', tab)).to.deep.equal({
+        route: 'builds',
+        item: name,
+        insights,
+      });
     });
   });
 
@@ -274,17 +343,17 @@ describe('dashboard page routes (web/src/routing)', () => {
       rememberLinkedPage(`#/sessions/${id}`, local, tab);
       expect(local.m.get('xenon.route')).to.equal('sessions');
       // Read twice, as a React initializer may be, and still there.
-      expect(keptLinkedItem('sessions', tab)).to.equal(id);
-      expect(keptLinkedItem('sessions', tab)).to.equal(id);
+      expect(keptLinkedPage('sessions', tab)?.item ?? null).to.equal(id);
+      expect(keptLinkedPage('sessions', tab)?.item ?? null).to.equal(id);
       forgetLinkedItem(tab);
-      expect(keptLinkedItem('sessions', tab)).to.equal(null);
+      expect(keptLinkedPage('sessions', tab)?.item ?? null).to.equal(null);
     });
 
     it('opens no item that belongs to another page', () => {
       const tab = memory();
       rememberLinkedPage(`#/devices/${id}`, memory(), tab);
-      expect(keptLinkedItem('sessions', tab)).to.equal(null);
-      expect(keptLinkedItem('devices', tab)).to.equal(id);
+      expect(keptLinkedPage('sessions', tab)?.item ?? null).to.equal(null);
+      expect(keptLinkedPage('devices', tab)?.item ?? null).to.equal(id);
     });
 
     it('keeps no item for a link to a page alone, and copes with no tab storage', () => {
@@ -292,7 +361,7 @@ describe('dashboard page routes (web/src/routing)', () => {
       rememberLinkedPage('#/devices', memory(), tab);
       expect(tab.m.size).to.equal(0);
       expect(() => rememberLinkedPage(`#/devices/${id}`, memory(), null)).to.not.throw();
-      expect(keptLinkedItem('devices', null)).to.equal(null);
+      expect(keptLinkedPage('devices', null)?.item ?? null).to.equal(null);
       expect(() => forgetLinkedItem(null)).to.not.throw();
     });
   });

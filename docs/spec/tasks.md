@@ -23,10 +23,10 @@ outbound Nodes, organisation-scoped data) is in from the start; functionality la
 ## Next up (recommended order)
 
 **v0.6 Test Intelligence** — [implementation plan](../plans/v0.6-test-intelligence.md),
-[ADR-0064](../adr/0064-build-comparison.md). Steps 1 (verdict and visibility contracts) and 2
-(`GET /builds/comparison`) are done. Next is the comparison on the
-Builds page (EXE-019), then test history (XEN-161), failure and device analysis, and CI summaries. The plan tracks the proposed work separately
-from shipped catalogue entries.
+[ADR-0064](../adr/0064-build-comparison.md). Steps 1 (verdict and visibility contracts), 2
+(`GET /builds/comparison`) and 3 (the Insights tab of a build's page, EXE-019) are done. Next are
+automatic baselines and test history (XEN-161), then failure and device analysis, and CI summaries.
+The plan tracks the proposed work separately from shipped catalogue entries.
 
 | #   | Id             | Task                                                                               | Why now                                                                                                                             |
 | --- | -------------- | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |

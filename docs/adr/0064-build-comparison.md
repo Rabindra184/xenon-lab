@@ -1,8 +1,8 @@
 # ADR-0064: Comparing two builds, as the viewer may see them
 
-Status: accepted, 2026-12-19; decider: the user. The comparison and its API are built and tested
-(Verified, below). The dashboard page, automatic baselines and history are not (steps 3 and 4 of
-the [plan](../plans/v0.6-test-intelligence.md)).
+Status: accepted, 2026-12-19; decider: the user. The comparison, its API and
+the dashboard's Insights tab are built (Verified, below). Automatic baselines and history are not
+(step 4 of the [plan](../plans/v0.6-test-intelligence.md)).
 Catalogue: EXE-019. Related: ADR-0038 (teams), ADR-0059 (manual sessions), ADR-0061 (test cases,
 whose verdicts and gaps this rests on).
 
