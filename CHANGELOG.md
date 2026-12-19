@@ -5,6 +5,11 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ## Unreleased
 
+## 0.5.1 (2026-12-19)
+
+**Upgrading from 0.5.0.** No database migration and no new setting. Upgrade the Hub and its Nodes
+both: cleaning a phone that was unplugged mid-cleanup needs the two.
+
 ### Fixed
 
 - **Text a test copied on an Android phone is cleared when its session ends** (ADR-0029, amended
@@ -14,7 +19,7 @@ version, set from the release tag (`.github/workflows/release.yml`).
   whatever `XENON_CLEANUP_KEEP` says.
 - **A phone unplugged while it is being cleaned is cleaned when it comes back**, not quarantined
   (ADR-0013, amended 2026-12-19). A phone that stays listed but unreachable is quarantined after three
-  tries. Upgrade the Hub and its Nodes both: either one alone behaves as before.
+  tries. With only the Hub or only the Node upgraded, it is quarantined as before.
 - **An iPhone is no longer quarantined because its input runner did not know the screen size at
   first**: the Node asks again for up to 15 s, and names the phone's last answer if it never comes.
 - **An iPhone waiting for its passcode is named as that.** iOS asks for the passcode on the phone

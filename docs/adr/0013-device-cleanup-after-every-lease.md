@@ -571,5 +571,8 @@ The iPhone's input runner, when it answers an empty screen size, is asked again 
 instead of failing the cleanup at the first (four cleanups that day, one of them a quarantine; why
 the phone answered so is not known). Its last answer is now in the error.
 
-Checked with a fake `adb`, a fake iPhone and `FakeNode` on real Postgres. Not yet run on real phones:
-a cable pulled with this Hub and Node, and the iPhone's cleanup with this Node.
+Checked with a fake `adb`, a fake iPhone and `FakeNode` on real Postgres, then on both lab phones with
+this Hub and Node: a normal cleanup, and the cable pulled during one
+(`docs/acceptance/2026-12-19-device-isolation-results.md`). The input runner started and gave
+the screen size in each iPhone cleanup; the log does not say whether it had to be asked again, so only
+the fake runner shows that.

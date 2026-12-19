@@ -62,7 +62,7 @@ promise.
    that `XENON_CLEANUP_KEEP='*'` leaves every app's data, which is how this lab runs.
 
 Findings 1 to 3 are fixed after this run (ADR-0013 and ADR-0029, amended 2026-12-19); the table
-above shows v0.5.0.
+above shows v0.5.0. "Repeated with the fixes" below has the later run.
 
 Seen once and not explained: Appium on the Galaxy lost a session just after an install
 ("invalid session id"), and the Hub dropped the Node after 15 s of silence; it reconnected in under a
@@ -97,3 +97,22 @@ The probes are removed, `node.env` is as it was (`XENON_CLEANUP_KEEP='*'`), the 
 on the iPhone. The emulator's record stays quarantined until an admin releases it.
 
 With `*` back in place, cleanup on this lab again clears no app data between users.
+
+## Repeated with the fixes
+
+Later on 2026-12-19, on the same phones and lab, with the Hub and Node of `main` at 6de1b2b4 (released
+as v0.5.1). No probe apps and no second user waiting: the Hub's history and the Node's log were read.
+
+| Round                           | Galaxy                                      | iPhone                                      |
+| ------------------------------- | ------------------------------------------- | ------------------------------------------- |
+| The client ending the session   | cleaned in 4 s                              | cleaned in 30 s                             |
+| Cable pulled during the cleanup | cleaned 5 s after its return, no quarantine | cleaned 9 s after its return, no quarantine |
+
+- For the cable rounds a wrapper held the app listing until the cable was out, so the next step failed
+  at once. The Node answered `device_unreachable` both times. The Hub still had the iPhone as connected
+  then, the case of finding 2; it had already heard that the Galaxy was gone, 0.2 s before.
+- Text set through Appium on the Galaxy was gone in the next session, after a normal cleanup and after
+  the cable round.
+- Finding 1 did not recur: the input runner started and gave the screen size each time. The log does
+  not say whether it had to be asked again, and the cause is still not known.
+- The wrappers are removed and `node.env` is as it was.
