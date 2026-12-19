@@ -7,7 +7,7 @@
 # BUILDPLATFORM is BuildKit's (buildx); Docker's legacy builder leaves it empty and stops here.
 FROM --platform=$BUILDPLATFORM node:24-slim AS builder
 
-RUN npm install -g pnpm@9
+RUN npm install -g pnpm@10.34.10
 
 WORKDIR /app
 
@@ -53,7 +53,7 @@ COPY packages/core/package.json ./packages/core/
 COPY packages/hub/package.json  ./packages/hub/
 
 # pnpm only installs; it is removed in the same layer, so the image does not ship it.
-RUN npm install -g pnpm@9 \
+RUN npm install -g pnpm@10.34.10 \
   && pnpm install --frozen-lockfile --prod --ignore-scripts \
   && npm uninstall -g pnpm
 

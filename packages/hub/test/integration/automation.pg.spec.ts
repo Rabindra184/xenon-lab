@@ -390,8 +390,9 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
     it("traces a session and its commands in the test's own trace (ADR-0040)", async () => {
       const exporter = new InMemorySpanExporter();
-      const provider = new BasicTracerProvider();
-      provider.addSpanProcessor(new SimpleSpanProcessor(exporter));
+      const provider = new BasicTracerProvider({
+        spanProcessors: [new SimpleSpanProcessor(exporter)],
+      });
       trace.setGlobalTracerProvider(provider);
       try {
         await start();
@@ -422,7 +423,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
         });
         const [source] = named('xenon.command /source');
         const [element] = named('xenon.command /element');
-        expect(source.parentSpanId).to.equal(session.spanContext().spanId);
+        expect(source.parentSpanContext?.spanId).to.equal(session.spanContext().spanId);
         expect(element.attributes['xenon.webdriver.error']).to.equal('no such element');
         // The Node is handed the create's context with automation.start, and each command's
         // with its tunnel request, so its own spans join the same trace.
@@ -1334,8 +1335,9 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
       it('puts the result on the command span, and joins its reads to that span', async () => {
         const exporter = new InMemorySpanExporter();
-        const provider = new BasicTracerProvider();
-        provider.addSpanProcessor(new SimpleSpanProcessor(exporter));
+        const provider = new BasicTracerProvider({
+          spanProcessors: [new SimpleSpanProcessor(exporter)],
+        });
         trace.setGlobalTracerProvider(provider);
         try {
           await start();

@@ -19,6 +19,7 @@ version, set from the release tag (`.github/workflows/release.yml`).
   then unquarantine`), with its cleanup round left open, so it returns only once a Node cleans it.
   Every Rust Node since 0.2.0 runs the command; upgrade any older Node before the Hub. A grant the
   client never received still returns the device at once.
+
 ### Changed
 
 - **Node 24, the active LTS, everywhere Xenon is built or shipped.** CI, the release and the
@@ -31,6 +32,17 @@ version, set from the release tag (`.github/workflows/release.yml`).
   and 4.7). Its configuration files are ES modules now (`web/vite.config.mts`,
   `web/postcss.config.mjs`), which Vite 8 and Node 24 load natively without a warning; nothing
   else in them changed. Vite is a build tool of `packages/hub/web` only, never in the Hub image.
+- **pnpm 10, OpenTelemetry 2.x and zod 4** (v0.5). pnpm is pinned at 10.34.10
+  (`packageManager`, the image build, the `xenon-test` action; was 9.0.0, whose advisories are
+  fixed only from 10). pnpm 10 runs a dependency's install script only when the root
+  `package.json` allows it: Prisma's is allowed; protobufjs's and tesseract.js's (a version check
+  and a donation message) are not. OpenTelemetry moves to one 2.x set (2.12.2 and 0.223.3),
+  which fixes CVE-2026-59892 in the Jaeger propagator; the 2.x SDK would export what libraries
+  log through the logs API, unredacted, so the Hub gives it no log processors (its own redacted
+  log export is unchanged). zod 4 fixes GHSA-mrhx-c7xc-m3w5; the MCP tools' schemas no longer
+  say `additionalProperties: false`, and unknown keys are still stripped. `.trivyignore.yaml` is
+  now empty: those two entries and the nine for npm's bundled packages, which the image has not
+  shipped since it calls Prisma directly, are gone.
 
 ### Fixed
 
