@@ -5,6 +5,12 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ## Unreleased
 
+## 0.5.0 (2026-12-19)
+
+**Upgrading from 0.4.1.** Back up the database first (`docs/backup-and-restore.md`). The Hub applies
+one migration when it starts: a new nullable column, `Session.capture_ca`; 0.4.1 still starts on the
+upgraded database. Upgrade the Nodes soon after: the new capture and tunnel features need them.
+
 ### Breaking changes
 
 - **Node.js 22.12 or later** (`engines` of the workspace, `@xenon-device-management/cli` and
@@ -20,73 +26,7 @@ version, set from the release tag (`.github/workflows/release.yml`).
   Every Rust Node since 0.2.0 runs the command; upgrade any older Node before the Hub. A grant the
   client never received still returns the device at once.
 
-### Changed
-
-- **Node 24, the active LTS, everywhere Xenon is built or shipped.** CI, the release and the
-  integration workflows set up Node 24 (they were still on Node 20, past its end of life), and
-  the Hub image builds and runs on `node:24-slim` (was `node:22-slim`). `@types/node` follows (24).
-  TypeScript's `lib` is now ES2023 for the packages and ES2022 for the dashboard (it was ES2020,
-  and `@types/node` 24 no longer declares `Array.prototype.at` for older libs); `target` stays
-  ES2020, so the emitted JavaScript is unchanged.
-- **The dashboard builds with Vite 8** (Rolldown) and `@vitejs/plugin-react` 6 (was Vite 6.4.6
-  and 4.7). Its configuration files are ES modules now (`web/vite.config.mts`,
-  `web/postcss.config.mjs`), which Vite 8 and Node 24 load natively without a warning; nothing
-  else in them changed. Vite is a build tool of `packages/hub/web` only, never in the Hub image.
-- **Prisma 6.19** (was 5.22), the Hub's database client and migration tool. No migration is needed
-  and the schema is unchanged. The Prisma CLI now brings `effect`, held at 3.22.1 or later by an
-  override, and `deepmerge-ts` 7, whose advisory (CVE-2026-40345) is triaged in
-  `.trivyignore.yaml`: only a local `prisma.config` file reaches it, and Xenon has none.
-- **The Hub image is about a third smaller** (1.17 GB, was 1.74 GB, on arm64). A `chown -R` of `/app`
-  in its own layer stored the whole app twice; files now get their owner as they are added. The
-  copy of Prisma's engines left in a download cache is gone too. The files in `/app` and their
-  owner are unchanged.
-- **pnpm 10, OpenTelemetry 2.x and zod 4** (v0.5). pnpm is pinned at 10.34.10
-  (`packageManager`, the image build, the `xenon-test` action; was 9.0.0, whose advisories are
-  fixed only from 10). pnpm 10 runs a dependency's install script only when the root
-  `package.json` allows it: Prisma's is allowed; protobufjs's and tesseract.js's (a version check
-  and a donation message) are not. OpenTelemetry moves to one 2.x set (2.12.2 and 0.223.3),
-  which fixes CVE-2026-59892 in the Jaeger propagator; the 2.x SDK would export what libraries
-  log through the logs API, unredacted, so the Hub gives it no log processors (its own redacted
-  log export is unchanged). zod 4 fixes GHSA-mrhx-c7xc-m3w5; the MCP tools' schemas no longer
-  say `additionalProperties: false`, and unknown keys are still stripped. `.trivyignore.yaml`
-  loses those two entries and the nine for npm's bundled packages, which the image has not
-  shipped since it calls Prisma directly.
-
-### Fixed
-
-- **Selector Health counts right when the Hub's clock runs ahead of Postgres's.** Clean builds just
-  after a selector was marked fixed did not count towards verifying it, and the newest heals were
-  missing from the summary's current window. Marking fixed now uses Postgres's clock, as the finds
-  do, and a window that reaches today has no upper bound.
-- **A revoked Node's devices are quarantined, not left in cleanup** (ADR-0013). A device whose
-  session was running when its Node was revoked used to stay in `CLEANUP` for good, unusable and
-  with no reason shown, and so did an unreachable one whose Node row is missing or that has none.
-  It is now quarantined with a reason that names the cause, and listed under "Needs attention".
-  After a Node is restored and reconnects, unquarantine its devices to have them cleaned (before,
-  they were cleaned on reconnect with no step). A device whose Node is only offline still waits.
-- **A phone moved to another Node with a cleanup still owed is cleaned there first** (ADR-0013).
-  Its new Node's row used to start free, so the next session got the previous one's apps and data.
-
-- **The dashboard builds with Vite 6.4.6** (was 5.4.21). CVE-2026-140097 (remote code execution
-  through Vite's `__vite-browser-external` module) has no 5.x fix and failed the dependency scan
-  on every change. Vite is a build tool of `packages/hub/web` only, never in the Hub image; the
-  6.x line also fixes CVE-2026-112942, whose triage entry is gone. No configuration changed.
-
-- **The CI step works with a key file** (`packages/cli/ci/xenon-run.sh`, INT-016, found on its
-  first run on a real phone). With `XENON_API_KEY_FILE` the test command got no key, so the Kotest
-  example stopped at its start: it now reads the same file (as the client does: it wins over
-  `XENON_API_KEY` and must be its owner's alone), and the script hands the test command the
-  file's absolute path. Outside a CI it recognises, the script no longer asks for build
-  information and prints a usage error for it. `docs/ci.md` now says not to upload a report for
-  tests the suite already reports, which showed every test twice.
-
 ### Added
-
-- **Readiness probe** (OPS-002): `GET /xenon/health/ready` answers 200 when the database answers,
-  the API is wired and the Hub is accepting connections, 503 otherwise, and `degraded` (still
-  200) while artifact storage is unreachable. `GET /xenon/health/live` joins `/xenon/health`,
-  which is unchanged and still checks nothing. Open routes: each check's name and `ok` or
-  `failing`, never an error, address or bucket; one run per 2 seconds, each check bounded at 2 s.
 
 - **Network capture on real iPhones** (DBG-009, ADR-0034 amended 2026-12-13). A session asks as
   on Android (`xenon:networkCapture`, the plugin's `xe:interceptor`) and gets the same HAR, live
@@ -97,6 +37,23 @@ version, set from the release tag (`.github/workflows/release.yml`).
   between sessions a phone's traffic passes through untouched. An iOS session asking for capture
   where no iPhone is set up is refused at once, naming the setup command. The PAC's fallback to a
   direct connection with the Node down is not yet measured on a real iPhone.
+- **Private-network tunnels on real iPhones** (INT-017, ADR-0025 amended 2026-12-15).
+  `xenon:networkTunnel` works on an iPhone set up with `xenon-node ios-capture-setup`, with or
+  without a capture. It goes through the phone's proxy only: `xenon:networkPorts` is refused, and a
+  request no set-up iPhone can serve is refused before a phone is taken.
+- **HTTPS in network captures on real Android phones** (ADR-0034). Run
+  `xenon-node android-capture-setup --serial <serial>` once per phone; Chrome and apps that trust
+  user certificates are then decrypted, and other apps still pass through unread.
+- **The Network panel says why HTTPS was not decrypted**, for that phone, with the step that fixes
+  it. Undecrypted hosts are counted apart from failed requests. Sessions carry the reason as
+  `captureCa`; sessions from before the upgrade have none.
+- **The session page is redesigned, and a failure explains itself.** Sessions, Builds and a build's
+  page lead with counts that are also the filters, with the failure reasons under Failed. An open
+  session shows where the run stopped, why it failed with the failed test's own message, and
+  opens as a full page; tabs show their counts. A session open while it runs now follows it to its
+  end (it stayed "Running"), and a crash of one of the lab's own helpers, such as WebDriverAgent,
+  is named as that and no longer raises the crash alert. `GET /xenon/api/v1/sessions/:id/test-cases`
+  also answers each test's `message` and `windowStatus`.
 - **A test's own log on the session page.** `xenon: debug` takes an optional level
   (`{ message, level }`: `debug`, `info`, `warn` or `error`; `warning` reads as `warn`, any other
   word is refused), kept in the note's `detail`. The Logs tab lists every line the test wrote as a
@@ -108,14 +65,84 @@ version, set from the release tag (`.github/workflows/release.yml`).
   the app library, so it could only drive apps already on the phone. The new tool lists the
   library as the caller (a team's builds only to its members), newest first, each with the
   `xenon://<id>` to pass as `appium:app` (ADR-0060), its build target and, for an iPhone build,
-  whether its provisioning profile has expired or lists only some phones. It needs `artifacts:read` and is served only where
-  artifact storage is configured; `xenon_session_capabilities` and the server's instructions now
-  say how to name a build. Uploading stays with `xenon apps upload`.
+  whether its provisioning profile has expired or lists only some phones. It needs
+  `artifacts:read` and is served only where artifact storage is configured;
+  `xenon_session_capabilities` and the server's instructions now say how to name a build.
+  Uploading stays with `xenon apps upload`.
   An agent's WebDriver token (`xwd1.`) now carries its minter's `artifacts:read`, without which
   every session naming a library build through MCP was refused 403.
+- **Readiness probe** (OPS-002): `GET /xenon/health/ready` answers 200 when the database answers,
+  the API is wired and the Hub is accepting connections, 503 otherwise, and `degraded` (still
+  200) while artifact storage is unreachable. `GET /xenon/health/live` joins `/xenon/health`,
+  which is unchanged and still checks nothing. Open routes: each check's name and `ok` or
+  `failing`, never an error, address or bucket; one run per 2 seconds, each check bounded at 2 s.
+
+### Changed
+
+- **The Hub image is about a third smaller** (1.17 GB, was 1.74 GB, on arm64). A `chown -R` of `/app`
+  in its own layer stored the whole app twice; files now get their owner as they are added. The
+  copy of Prisma's engines left in a download cache is gone too. The files in `/app` and their
+  owner are unchanged.
+- **Node 24, the active LTS, everywhere Xenon is built or shipped.** CI, the release and the
+  integration workflows set up Node 24 (they were still on Node 20, past its end of life), and
+  the Hub image builds and runs on `node:24-slim` (was `node:22-slim`). `@types/node` follows (24).
+  TypeScript's `lib` is now ES2023 for the packages and ES2022 for the dashboard (it was ES2020,
+  and `@types/node` 24 no longer declares `Array.prototype.at` for older libs); `target` stays
+  ES2020, so the emitted JavaScript is unchanged.
+- **Prisma 6.19** (was 5.22), the Hub's database client and migration tool. The move itself
+  needs no migration. The Prisma CLI now brings `effect`, held at 3.22.1 or later by an
+  override, and `deepmerge-ts` 7, whose advisory (CVE-2026-40345) is triaged in
+  `.trivyignore.yaml`: only a local `prisma.config` file reaches it, and Xenon has none.
+- **pnpm 10, OpenTelemetry 2.x and zod 4.** pnpm is pinned at 10.34.10
+  (`packageManager`, the image build, the `xenon-test` action; was 9.0.0, whose advisories are
+  fixed only from 10). pnpm 10 runs a dependency's install script only when the root
+  `package.json` allows it: Prisma's is allowed; protobufjs's and tesseract.js's (a version check
+  and a donation message) are not. OpenTelemetry moves to one 2.x set (2.12.2 and 0.223.3),
+  which fixes CVE-2026-59892 in the Jaeger propagator; the 2.x SDK would export what libraries
+  log through the logs API, unredacted, so the Hub gives it no log processors (its own redacted
+  log export is unchanged). zod 4 fixes GHSA-mrhx-c7xc-m3w5; the MCP tools' schemas no longer
+  say `additionalProperties: false`, and unknown keys are still stripped. `.trivyignore.yaml`
+  loses those two entries and the nine for npm's bundled packages, which the image has not
+  shipped since it calls Prisma directly.
+- **The dashboard builds with Vite 8** (Rolldown) and `@vitejs/plugin-react` 6 (was 5.4.21
+  and 4.7). Its configuration files are ES modules now (`web/vite.config.mts`,
+  `web/postcss.config.mjs`), which Vite 8 and Node 24 load natively without a warning; nothing
+  else in them changed. Vite is a build tool of `packages/hub/web` only, never in the Hub image.
+  The move fixes CVE-2026-140097 (remote code execution through Vite's
+  `__vite-browser-external` module) and CVE-2026-112942.
+- **The iPhone runners are built for iOS 15 or later** (`native/ios-wda/build.sh`,
+  `native/ios-input-runner/build.sh`; was 13.0). Xcode 27.3 refuses anything lower, so building or
+  renewing them failed. `XENON_IOS_DEPLOYMENT_TARGET` sets another version; an older iPhone needs
+  an older Xcode.
 
 ### Fixed
 
+- **Selector Health counts right when the Hub's clock runs ahead of Postgres's.** Clean builds just
+  after a selector was marked fixed did not count towards verifying it, and the newest heals were
+  missing from the summary's current window. Marking fixed now uses Postgres's clock, as the finds
+  do, and a window that reaches today has no upper bound.
+- **Redelivering a webhook works when the Hub's clock runs ahead of Postgres's.** The delivery was
+  not due yet by Postgres's clock and waited; turning a webhook off could also fail a delivery
+  still being sent. Both now go by Postgres's clock.
+- **A revoked Node's devices are quarantined, not left in cleanup** (ADR-0013). A device whose
+  session was running when its Node was revoked used to stay in `CLEANUP` for good, unusable and
+  with no reason shown, and so did an unreachable one whose Node row is missing or that has none.
+  It is now quarantined with a reason that names the cause, and listed under "Needs attention".
+  After a Node is restored and reconnects, unquarantine its devices to have them cleaned (before,
+  they were cleaned on reconnect with no step). A device whose Node is only offline still waits.
+- **A phone moved to another Node with a cleanup still owed is cleaned there first** (ADR-0013).
+  Its new Node's row used to start free, so the next session got the previous one's apps and data.
+- **Plain-HTTP pages on a port other than 80 load during a capture.** The capture accepted the
+  phone's TLS before knowing that the server speaks none, so a browser that tries HTTPS first got
+  a 502 instead of falling back. It now checks the server first and records `not_tls`. The fallback
+  in Safari on a real iPhone is not yet checked.
+- **The CI step works with a key file** (`packages/cli/ci/xenon-run.sh`, INT-016, found on its
+  first run on a real phone). With `XENON_API_KEY_FILE` the test command got no key, so the Kotest
+  example stopped at its start: it now reads the same file (as the client does: it wins over
+  `XENON_API_KEY` and must be its owner's alone), and the script hands the test command the
+  file's absolute path. Outside a CI it recognises, the script no longer asks for build
+  information and prints a usage error for it. `docs/ci.md` now says not to upload a report for
+  tests the suite already reports, which showed every test twice.
 - **The Hub and the Node report their release.** v0.4.1's Node said `0.1.0` and its Hub image
   `0.2.0`, on the Nodes page, in `node.hello`, in logs and in spans: neither the crate nor the
   Hub's `package.json` is bumped by a release. The Node now takes the version it was packaged as
@@ -137,6 +164,8 @@ version, set from the release tag (`.github/workflows/release.yml`).
 - **The Node installer warns about a missing Appium driver.** On macOS it lists the installing
   user's Appium drivers and names `appium driver install uiautomator2` or `xcuitest` when one is
   missing; before, it checked only that `appium` was on `PATH`.
+- **The Node installer warns about XCUITest drivers 10.9.0 to 10.13.0**, which fail every Safari
+  session on a real iPhone, and names the version to install.
 
 ## 0.4.1 (2026-12-12)
 
