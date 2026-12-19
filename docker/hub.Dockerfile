@@ -46,6 +46,12 @@ RUN echo "apt refresh: ${APT_REFRESH:-none}" && apt-get update && apt-get upgrad
     fonts-dejavu-core \
   && rm -rf /var/lib/apt/lists/*
 
+# Non-root user. A home directory gives fontconfig a cache when the Hub draws mark labels
+# (ADR-0048); without one every label render rescans the fonts and logs an error.
+# Created before /app is filled, so each step below writes files this user already owns: a
+# `chown -R /app` in a layer of its own stores the whole app in the image a second time.
+RUN groupadd -r xenon && useradd -r -m -d /home/xenon -g xenon xenon
+
 WORKDIR /app
 
 COPY pnpm-workspace.yaml package.json pnpm-lock.yaml ./
@@ -55,20 +61,24 @@ COPY packages/hub/package.json  ./packages/hub/
 # pnpm only installs; it is removed in the same layer, so the image does not ship it.
 RUN npm install -g pnpm@10.34.10 \
   && pnpm install --frozen-lockfile --prod --ignore-scripts \
-  && npm uninstall -g pnpm
+  && npm uninstall -g pnpm \
+  && chown -R xenon:xenon /app
 
-COPY --from=builder /app/packages/core/dist    ./packages/core/dist
-COPY --from=builder /app/packages/hub/dist     ./packages/hub/dist
-COPY --from=builder /app/packages/hub/web/dist ./packages/hub/web/dist
-COPY packages/core/prisma   ./packages/core/prisma
+COPY --chown=xenon:xenon --from=builder /app/packages/core/dist    ./packages/core/dist
+COPY --chown=xenon:xenon --from=builder /app/packages/hub/dist     ./packages/hub/dist
+COPY --chown=xenon:xenon --from=builder /app/packages/hub/web/dist ./packages/hub/web/dist
+COPY --chown=xenon:xenon packages/core/prisma   ./packages/core/prisma
 # OCR language data for the vision commands (ADR-0041); never downloaded at run time.
-COPY packages/hub/vendor    ./packages/hub/vendor
+COPY --chown=xenon:xenon packages/hub/vendor    ./packages/hub/vendor
 COPY docker/hub-entrypoint.sh /usr/local/bin/hub-entrypoint.sh
 RUN chmod +x /usr/local/bin/hub-entrypoint.sh
 
 # Generate Prisma client in runtime image (requires DATABASE_URL at build time for validation)
 ENV DATABASE_URL="postgresql://placeholder:placeholder@localhost/placeholder"
-RUN cd packages/core && ./node_modules/.bin/prisma generate --schema=./prisma/schema.prisma
+# Prisma keeps a second copy of the engines it downloads in ~/.cache; the ones used are in node_modules.
+USER xenon
+RUN cd packages/core && ./node_modules/.bin/prisma generate --schema=./prisma/schema.prisma \
+  && rm -rf ~/.cache/prisma
 
 # The release this image is: docker.yml passes the tag, and the Hub reports the version in its
 # package.json (src/version.ts), which releases do not bump. Late, so it never busts the install
@@ -83,12 +93,9 @@ RUN case "$XENON_VERSION" in \
 # The Hub never runs npm: the entrypoint calls Prisma's own binary. The base image's npm carries
 # its own dependency tree (a vulnerable cross-spawn among them) that no lockfile here can patch,
 # so it is not shipped.
+USER root
 RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 
-# Non-root user. A home directory gives fontconfig a cache when the Hub draws mark labels
-# (ADR-0048); without one every label render rescans the fonts and logs an error.
-RUN groupadd -r xenon && useradd -r -m -d /home/xenon -g xenon xenon
-RUN chown -R xenon:xenon /app
 USER xenon
 
 # Production mode: without XENON_API_KEY the Hub refuses to start unless an admin key or admin

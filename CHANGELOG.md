@@ -32,6 +32,10 @@ version, set from the release tag (`.github/workflows/release.yml`).
   and 4.7). Its configuration files are ES modules now (`web/vite.config.mts`,
   `web/postcss.config.mjs`), which Vite 8 and Node 24 load natively without a warning; nothing
   else in them changed. Vite is a build tool of `packages/hub/web` only, never in the Hub image.
+- **The Hub image is about a third smaller** (1.17 GB, was 1.74 GB, on arm64). A `chown -R` of `/app`
+  in its own layer stored the whole app twice; files now get their owner as they are added. The
+  copy of Prisma's engines left in a download cache is gone too. The files in `/app` and their
+  owner are unchanged.
 - **pnpm 10, OpenTelemetry 2.x and zod 4** (v0.5). pnpm is pinned at 10.34.10
   (`packageManager`, the image build, the `xenon-test` action; was 9.0.0, whose advisories are
   fixed only from 10). pnpm 10 runs a dependency's install script only when the root
