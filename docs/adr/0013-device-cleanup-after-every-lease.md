@@ -570,3 +570,6 @@ get-state`; usbmuxd's list of USB devices, where a phone seen over Wi-Fi does no
 The iPhone's input runner, when it answers an empty screen size, is asked again for up to 15 s
 instead of failing the cleanup at the first (four cleanups that day, one of them a quarantine; why
 the phone answered so is not known). Its last answer is now in the error.
+
+Checked with a fake `adb`, a fake iPhone and `FakeNode` on real Postgres. Not yet run on real phones:
+a cable pulled with this Hub and Node, and the iPhone's cleanup with this Node.

@@ -178,6 +178,9 @@ ignored.
   had copied is gone too.
 - A keyboard's own clipboard history is still not cleared.
 
+Checked on a Galaxy S9+ (Android 10): text set by one Appium session was gone for the next after this
+cleanup, which also ran beside an open scrcpy stream. The locked case was checked on an emulator only.
+
 ## Verified
 
 On a Galaxy S9+ (Android 10) and an iPhone (iOS 27) through a local Hub and the Rust Node: both
