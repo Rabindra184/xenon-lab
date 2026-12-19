@@ -518,7 +518,7 @@ export function Player({
           <p className="m-0 text-sm leading-5 text-text-secondary">
             {session.status === 'running'
               ? 'The recording is stored when the session ends.'
-              : 'No recording has arrived for this session. It is uploaded shortly after the session ends; a session with nothing on screen leaves none.'}
+              : 'No recording is stored for this session. It is uploaded shortly after the session ends and may since have been deleted by data retention; a session with nothing on screen leaves none.'}
           </p>
         </div>
       </>

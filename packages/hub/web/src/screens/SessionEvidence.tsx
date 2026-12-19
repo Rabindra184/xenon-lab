@@ -688,14 +688,9 @@ function Details({
     // The device and platform are in the header, the length in the status line: here only
     // what a ticket needs quoted in full.
     ['Started', new Date(session.startedAt).toLocaleString()],
-    // Said, since the Recording tab is then not there to say it. Which of the two is not known.
+    // Said, since there is then no Recording tab; one whose video is gone has the tab and says so.
     ...(session.status !== 'running' && !session.recording
-      ? [
-          ['Recording', 'None stored: it was not recorded, or is no longer kept'] as [
-            string,
-            ReactNode,
-          ],
-        ]
+      ? [['Recording', 'Not recorded'] as [string, ReactNode]]
       : []),
   ];
   // Two columns on a wide panel: the last row's cells (one or two) draw no line under them.

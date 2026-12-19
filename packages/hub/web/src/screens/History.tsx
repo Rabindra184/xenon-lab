@@ -532,10 +532,11 @@ function useLinkedRun(id: string | null, loaded: RunSession[], loading: boolean)
   const [found, setFound] = useState<{ id: string; session: RunSession | null } | null>(null);
   const [failedId, setFailedId] = useState<string | null>(null);
   const onPage = id !== null && loaded.some((s) => s.id === id);
+  // Each opening is its own try: a lookup that failed says nothing of the next one.
+  useEffect(() => setFailedId(null), [id]);
   useEffect(() => {
     if (!id || onPage || loading || found?.id === id) return;
     let live = true;
-    setFailedId(null);
     // Any origin: a link may name a kept manual session while the list shows tests.
     fetchRunPage({ q: id, origin: 'all' }, null, 20)
       .then((page) => {
@@ -1686,7 +1687,6 @@ function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
   );
 }
 
-/** A count and its state: a dot and words, the count in the state's text colour when it failed. */
 type BuildTab = 'tests' | 'sessions' | 'insights';
 
 function BuildView({
@@ -1709,8 +1709,11 @@ function BuildView({
   // Tests lead when the build has any; until it is read, neither is chosen.
   const [chosenTab, setChosenTab] = useState<BuildTab | null>(null);
   // Nothing is compared until the tab is opened; after that it stays as it was left.
-  const lastInsights = useRef<InsightsPlace | null>(null);
-  if (insights) lastInsights.current = insights;
+  const [keptInsights, setKeptInsights] = useState(insights);
+  useEffect(() => {
+    if (insights) setKeptInsights(insights);
+  }, [insights]);
+  const insightsPlace = insights ?? keptInsights;
   const [status, setStatus] = useState('');
   const [device, setDevice] = useState('');
   const [tag, setTag] = useState<string | null>(null);
@@ -1830,7 +1833,7 @@ function BuildView({
   const tab: BuildTab = insights ? 'insights' : tests ? (chosenTab ?? 'tests') : 'sessions';
   const setTab = (to: BuildTab) => {
     if (to === 'insights') {
-      onInsightsChange(lastInsights.current ?? { baseline: null, change: null });
+      onInsightsChange(insightsPlace ?? { baseline: null, change: null });
       return;
     }
     setChosenTab(to);
@@ -1989,12 +1992,13 @@ function BuildView({
               <TestsList build={name} onOpenSession={openEvidence} />
             </div>
           )}
-          {lastInsights.current && (
+          {insightsPlace && (
             <div role="tabpanel" aria-label="Insights" hidden={tab !== 'insights'}>
               <BuildInsights
                 build={name}
-                place={lastInsights.current}
-                onPlaceChange={onInsightsChange}
+                place={insightsPlace}
+                // An answer may come while another tab is showing: it never brings this one back.
+                onPlaceChange={insights ? onInsightsChange : setKeptInsights}
                 onOpenSession={openEvidence}
               />
             </div>

@@ -120,7 +120,7 @@ export function BuildInsights({
 
   return (
     <div ref={top} tabIndex={-1} className="min-w-0 outline-none">
-      {!baseline || picking ? (
+      {(!baseline || picking) && (
         <BaselinePicker
           build={build}
           note={dropped}
@@ -134,23 +134,27 @@ export function BuildInsights({
               : null
           }
         />
-      ) : (
-        <Comparison
-          // Another baseline is another comparison: nothing of the last one is kept.
-          key={baseline}
-          build={build}
-          baseline={baseline}
-          change={change}
-          onChange={(c) => onPlaceChange({ baseline, change: c }, { replace: true })}
-          onPickAnother={() => setPicking(true)}
-          onUnavailable={() => {
-            setDropped(
-              `“${baseline}” could not be read as the baseline. It may have been removed, or you may no longer have access to it.`,
-            );
-            onPlaceChange({ baseline: null, change: null }, { replace: true });
-          }}
-          onOpenSession={onOpenSession}
-        />
+      )}
+      {/* Kept while another baseline is looked for: Cancel comes back to it as it was. */}
+      {baseline && (
+        <div hidden={picking}>
+          <Comparison
+            // Another baseline is another comparison: nothing of the last one is kept.
+            key={baseline}
+            build={build}
+            baseline={baseline}
+            change={change}
+            onChange={(c) => onPlaceChange({ baseline, change: c }, { replace: true })}
+            onPickAnother={() => setPicking(true)}
+            onUnavailable={() => {
+              setDropped(
+                `“${baseline}” could not be read as the baseline. It may have been removed, or you may no longer have access to it.`,
+              );
+              onPlaceChange({ baseline: null, change: null }, { replace: true });
+            }}
+            onOpenSession={onOpenSession}
+          />
+        </div>
       )}
     </div>
   );
@@ -431,44 +435,51 @@ function Comparison({
     </Btn>
   );
 
+  // What was refused and what can be done about it, whether or not a comparison is shown under it.
+  const refused = refusal && (
+    <div className="flex flex-col gap-3 p-4">
+      {refusal.kind === 'older_hub' && (
+        <p className="m-0 text-[13px] leading-5 text-text-secondary">
+          This Hub cannot compare builds yet. Update it to use this tab; Tests and Sessions work as
+          before.
+        </p>
+      )}
+      {refusal.kind === 'different_repository' && (
+        <p className="m-0 text-[13px] leading-5 text-text-secondary">
+          These builds are of different repositories, so a test with the same id may not be the same
+          test.
+        </p>
+      )}
+      {(refusal.kind === 'retry' || refusal.kind === 'other_baseline') && (
+        <div role="alert">
+          <FieldError>{refusal.message}</FieldError>
+        </div>
+      )}
+      <div className="flex flex-wrap gap-2">
+        {refusal.kind === 'different_repository' && (
+          <Btn variant="secondary" size="sm" disabled={loading} onClick={allowAnyRepository}>
+            Compare anyway
+          </Btn>
+        )}
+        {refusal.kind === 'retry' && (
+          <Btn variant="secondary" size="sm" disabled={loading} onClick={refresh}>
+            Try again
+          </Btn>
+        )}
+        {!head && refusal.kind !== 'older_hub' && another}
+      </div>
+    </div>
+  );
+
   if (!head) {
-    if (!refusal) return <Loading />;
+    if (!refused) return <Loading />;
     return (
-      <div className="flex flex-col gap-3 p-4">
-        <div className="break-words text-[13px] leading-5 text-text-secondary">
+      <>
+        <div className="break-words px-4 pt-4 text-[13px] leading-5 text-text-secondary">
           Compared with <span className="font-medium text-ink">{baseline}</span>
         </div>
-        {refusal.kind === 'older_hub' && (
-          <p className="m-0 text-[13px] leading-5 text-text-secondary">
-            This Hub cannot compare builds yet. Update it to use this tab; Tests and Sessions work
-            as before.
-          </p>
-        )}
-        {refusal.kind === 'different_repository' && (
-          <p className="m-0 text-[13px] leading-5 text-text-secondary">
-            These builds are of different repositories, so a test with the same id may not be the
-            same test.
-          </p>
-        )}
-        {(refusal.kind === 'retry' || refusal.kind === 'other_baseline') && (
-          <div role="alert">
-            <FieldError>{refusal.message}</FieldError>
-          </div>
-        )}
-        <div className="flex flex-wrap gap-2">
-          {refusal.kind === 'different_repository' && (
-            <Btn variant="secondary" size="sm" disabled={loading} onClick={allowAnyRepository}>
-              Compare anyway
-            </Btn>
-          )}
-          {refusal.kind === 'retry' && (
-            <Btn variant="secondary" size="sm" disabled={loading} onClick={refresh}>
-              Try again
-            </Btn>
-          )}
-          {refusal.kind !== 'older_hub' && another}
-        </div>
-      </div>
+        {refused}
+      </>
     );
   }
 
@@ -539,14 +550,7 @@ function Comparison({
         </Btn>
       </div>
 
-      {refusal && (
-        <Problem
-          message={
-            'message' in refusal ? refusal.message : 'The comparison could not be read again.'
-          }
-          onRetry={refresh}
-        />
-      )}
+      {refused}
       {loading && rows.length === 0 && <Loading />}
       {!loading && !refusal && rows.length === 0 && (
         <EmptyState

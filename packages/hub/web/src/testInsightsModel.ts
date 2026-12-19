@@ -209,10 +209,9 @@ export function matchedWords(m: BuildComparison['matched']): string {
   if (m.keys === 0 || from === null || to === null) return 'No test has a verdict in both builds';
   const tests = m.keys === 1 ? '1 test has' : `${m.keys.toLocaleString()} tests have`;
   const points = Number(Math.abs((to - from) * 100).toFixed(1));
+  const by = points === 0 ? 'under 0.1 points' : points === 1 ? '1 point' : `${points} points`;
   const moved =
-    m.baselinePassed === m.currentPassed
-      ? 'no change'
-      : `${to > from ? 'up' : 'down'} ${points === 0 ? 'under 0.1' : points} points`;
+    m.baselinePassed === m.currentPassed ? 'no change' : `${to > from ? 'up' : 'down'} ${by}`;
   return `${tests} a verdict in both: ${percent(from)} passed before, ${percent(to)} now (${moved})`;
 }
 

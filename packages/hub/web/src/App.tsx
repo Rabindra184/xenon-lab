@@ -177,9 +177,12 @@ export function App() {
       const at = e.target as HTMLElement | null;
       if (at?.closest('input, textarea, select, [contenteditable="true"]')) return;
       if (document.querySelector('[aria-modal="true"]')) return;
-      const search = document.querySelector<HTMLInputElement>(
-        'main input[placeholder^="Search" i], main input[placeholder^="Filter" i]',
-      );
+      // The first one on screen: a panel's other tabs stay in the page, hidden.
+      const search = [
+        ...document.querySelectorAll<HTMLInputElement>(
+          'main input[placeholder^="Search" i], main input[placeholder^="Filter" i]',
+        ),
+      ].find((input) => input.getClientRects().length > 0);
       if (search) {
         e.preventDefault();
         search.focus();

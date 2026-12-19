@@ -131,6 +131,10 @@ describe('comparing two builds on the dashboard (web/src/testInsightsModel)', ()
       passRateChange: -0.25,
     };
     expect(matchedWords(matched)).to.contain('50% passed before, 25% now (down 25 points)');
+    const hundred = { ...matched, keys: 100, baselinePassRate: 0.9, currentPassRate: 0.91 };
+    expect(matchedWords({ ...hundred, baselinePassed: 90, currentPassed: 91 })).to.match(
+      /\(up 1 point\)$/,
+    );
     expect(
       matchedWords({ ...matched, keys: 0, baselinePassRate: null, currentPassRate: null }),
     ).to.equal('No test has a verdict in both builds');
