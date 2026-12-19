@@ -269,9 +269,9 @@ export function makeV1BuildRouter(
   }
 
   router.get('/by-name', async (req, res) => {
-    const name = typeof req.query.name === 'string' ? req.query.name : undefined;
-    if (!name || name.length > MAX_TEXT) {
-      return res.status(400).json({ error: 'name is required' });
+    const name = buildNameOf(req);
+    if (name === null) {
+      return res.status(400).json({ error: 'name is required, at most 200 characters' });
     }
     try {
       const build = await runs.build(

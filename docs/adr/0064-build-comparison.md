@@ -1,7 +1,9 @@
 # ADR-0064: Comparing two builds, as the viewer may see them
 
-Status: accepted, 2026-12-19; decider: the user. The contracts below are tested; the comparison
-itself is not built yet (steps 2 and 3 of the [plan](../plans/v0.6-test-intelligence.md)).
+Status: accepted, 2026-12-19; decider: the user. Only the verdict and visibility
+contracts are built and tested (Verified, below). Classification, the snapshot, the 409 and the
+repository rule are decided here and not built (steps 2 and 3 of the
+[plan](../plans/v0.6-test-intelligence.md)).
 Catalogue: EXE-019. Related: ADR-0038 (teams), ADR-0059 (manual sessions), ADR-0061 (test cases,
 whose verdicts and gaps this rests on).
 
@@ -46,7 +48,11 @@ We keep that, and word it so it is true for everyone: a key with no visible atte
 observed”, never “missing”, “removed” or “not run”, and every comparison says it covers the devices
 the viewer can access. The alternatives were to tell the outsider that a newer hidden attempt
 exists, which reveals what the pool hides, or to leave such keys out, which hides real failures
-from the people who saw them happen. Nothing in an answer says whether something was hidden.
+from the people who saw them happen. No wording or count says whether something was hidden.
+
+One existing hint stays: attempts keep their stored numbers (ADR-0061), so a viewer whose first seen
+attempt is number 2 can tell there was another. It names no device, person or verdict, and the
+numbers must be the same for two people looking at one test.
 
 A build is seen by one rule, `buildSeen` (`session/RunHistory.ts`). Either build unseen or unknown
 is the same 404.

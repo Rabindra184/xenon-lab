@@ -978,6 +978,7 @@ type Link = { session: string; role?: string; from?: number; to?: number; status
       await q('name=mixed&cursor=nope').expect(400);
       // A NUL no text column can hold: refused, never a database error.
       await q('name=mixed&q=%00').expect(400);
+      await request(a).get('/xenon/api/v1/builds/by-name?name=a%00b').expect(400);
       const nulCursor = Buffer.from(JSON.stringify({ r: 0, t: 'a\u0000' })).toString('base64url');
       await q(`name=mixed&cursor=${nulCursor}`).expect(400);
       await q(`name=mixed&q=${'x'.repeat(100)}`).expect(200);

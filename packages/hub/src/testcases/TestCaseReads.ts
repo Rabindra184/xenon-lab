@@ -155,7 +155,7 @@ export class TestCaseReads {
    * then by test id. `status` keeps the rows with a variant of that verdict (all its variants
    * shown); `q` is text in the test id. The cursor is the last row's place, opaque. A build the
    * organisation does not have answers an empty page: whether it may be read at all is the
-   * caller's to check (`RunHistory.build`).
+   * caller's to check (`buildSeen`).
    */
   async forBuild(
     orgId: string,

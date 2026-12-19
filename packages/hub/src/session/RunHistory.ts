@@ -799,7 +799,7 @@ export class RunHistory {
   }
 
   /**
-   * Whether a build of this name has a test session, whoever may see it: then `build` alone says
+   * Whether a build of this name has a test session, whoever may see it: then `canSee` alone says
    * who may see (and write to) it; without one, any member may.
    */
   async buildHasSessions(orgId: string, name: string): Promise<boolean> {

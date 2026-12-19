@@ -204,6 +204,20 @@ type Read = { tests: TestCounts | null; status: string; verdicts: Map<string, Ve
       Object.fromEntries([...r.verdicts].map(([key, v]) => [key, v.status]));
 
     describe('the worked example', () => {
+      it('labels each pair as ADR-0064 classifies it', () => {
+        const verdict = (s: string | null) => s === 'passed' || s === 'failed';
+        const changeOf = (p: Pair): Pair['change'] => {
+          if (p.before === null) return 'added';
+          if (p.after === null) return 'not_observed';
+          if (!verdict(p.before) || !verdict(p.after)) return 'incomparable';
+          if (p.before === 'passed') return p.after === 'passed' ? 'still_passing' : 'new_failure';
+          return p.after === 'passed' ? 'recovered' : 'still_failing';
+        };
+        for (const p of PAIRS) expect(p.change, p.testCase).to.equal(changeOf(p));
+        // One of each, so a comparison that confuses two of them fails on this fixture.
+        expect(new Set(PAIRS.map((p) => p.change)).size).to.equal(7);
+      });
+
       const side = (of: (p: Pair) => string | null) =>
         Object.fromEntries(
           PAIRS.filter((p) => of(p) !== null).map((p) => [keyOf(p.testCase, p.variant), of(p)]),
@@ -258,17 +272,21 @@ type Read = { tests: TestCounts | null; status: string; verdicts: Map<string, Ve
         expect(await read(admin, CURRENT)).to.deep.equal(before);
       });
 
-      it("never mixes another organisation's builds of the same names", async () => {
+      it("never mixes another organisation's builds, the same names and tests in both", async () => {
         await fixture.seedWorkedExample(teammate);
         const before = await read(admin, CURRENT);
-        await fixture.run('b-only', 'failed', { build: CURRENT, by: adminB, testCase: 'B#only' });
-        await fixture.report(adminB, BASELINE, junit([['checkout', 'failed']]), 'android');
-        expect(statuses(await read(adminB, CURRENT))).to.deep.equal({
-          'B#only · android': 'failed',
-        });
-        expect(statuses(await read(adminB, BASELINE))).to.deep.equal({
-          'Shop#checkout · android': 'failed',
-        });
+        await fixture.seedWorkedExample(adminB, 'b-');
+        expect(await read(admin, CURRENT)).to.deep.equal(before);
+        const theirs = await read(adminB, CURRENT);
+        expect(statuses(theirs)).to.deep.equal(statuses(before));
+        const opened = [...theirs.verdicts.values()].flatMap((v) =>
+          v.attempts.flatMap((a) => a.sessions.map((s) => s.sessionId)),
+        );
+        expect(opened).to.have.length(5);
+        for (const id of opened) expect(id).to.match(/^b-/);
+        // Theirs alone changes.
+        await fixture.report(adminB, CURRENT, junit([['checkout', 'passed']]), 'android');
+        expect((await read(adminB, CURRENT)).tests!.failed).to.equal(2);
         expect(await read(admin, CURRENT)).to.deep.equal(before);
       });
 
